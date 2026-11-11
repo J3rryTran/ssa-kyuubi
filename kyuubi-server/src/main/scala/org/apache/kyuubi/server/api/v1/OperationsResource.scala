@@ -74,6 +74,7 @@ private[v1] class OperationsResource extends ApiRequestContext with Logging {
   @Path("{operationHandle}/event")
   def getOperationEvent(
       @PathParam("operationHandle") operationHandleStr: String): KyuubiOperationEvent = {
+    ComputeSessionAccess.operation(fe, operationHandleStr)
     try {
       val opHandle = OperationHandle(operationHandleStr)
       val operation = fe.be.sessionManager.operationManager.getOperation(opHandle)
@@ -95,6 +96,7 @@ private[v1] class OperationsResource extends ApiRequestContext with Logging {
   def applyOpAction(
       request: OpActionRequest,
       @PathParam("operationHandle") operationHandleStr: String): Response = {
+    ComputeSessionAccess.operation(fe, operationHandleStr)
     try {
       val operationHandle = OperationHandle(operationHandleStr)
       request.getAction.toLowerCase() match {
@@ -122,6 +124,7 @@ private[v1] class OperationsResource extends ApiRequestContext with Logging {
   @Path("{operationHandle}/resultsetmetadata")
   def getResultSetMetadata(
       @PathParam("operationHandle") operationHandleStr: String): ResultSetMetaData = {
+    ComputeSessionAccess.operation(fe, operationHandleStr)
     try {
       val operationHandle = OperationHandle(operationHandleStr)
       new ResultSetMetaData(
@@ -164,6 +167,7 @@ private[v1] class OperationsResource extends ApiRequestContext with Logging {
       @QueryParam("maxrows") @DefaultValue("100") maxRows: Int,
       @QueryParam("fetchorientation") @DefaultValue("FETCH_NEXT")
       fetchOrientation: String): OperationLog = {
+    ComputeSessionAccess.operation(fe, operationHandleStr)
     try {
       if (fetchOrientation != "FETCH_NEXT" && fetchOrientation != "FETCH_FIRST") {
         throw new BadRequestException(s"$fetchOrientation in operation log is not supported")
@@ -202,6 +206,7 @@ private[v1] class OperationsResource extends ApiRequestContext with Logging {
       @QueryParam("maxrows") @DefaultValue("100") maxRows: Int,
       @QueryParam("fetchorientation") @DefaultValue("FETCH_NEXT")
       fetchOrientation: String): ResultRowSet = {
+    ComputeSessionAccess.operation(fe, operationHandleStr)
     try {
       val operationHandle = OperationHandle(operationHandleStr)
       val fetchResultsResp = fe.be.fetchResults(

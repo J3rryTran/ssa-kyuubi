@@ -31,9 +31,11 @@ import org.apache.kyuubi.events.{EventBus, KyuubiServerInfoEvent, ServerEventHan
 import org.apache.kyuubi.ha.HighAvailabilityConf._
 import org.apache.kyuubi.ha.client.{AuthTypes, ServiceDiscovery}
 import org.apache.kyuubi.metrics.{MetricsConf, MetricsSystem}
+import org.apache.kyuubi.server.compute.{ComputeManager, ProfileAwareSessionCoordinator}
 import org.apache.kyuubi.server.metadata.jdbc.JDBCMetadataStoreConf
-import org.apache.kyuubi.service.{AbstractBackendService, AbstractFrontendService, Serverable, ServiceState}
-import org.apache.kyuubi.session.KyuubiSessionManager
+import org.apache.kyuubi.service.{AbstractBackendService, AbstractFrontendService, Serverable, Service, ServiceState}
+import org.apache.kyuubi.session.{KyuubiSessionManager, SessionHandle}
+import org.apache.kyuubi.shaded.hive.service.rpc.thrift.TProtocolVersion
 import org.apache.kyuubi.util.{KyuubiHadoopUtils, SignalRegister}
 import org.apache.kyuubi.zookeeper.EmbeddedZookeeper
 
@@ -186,6 +188,30 @@ class KyuubiServer(name: String) extends Serverable(name) {
 
   override val backendService: AbstractBackendService =
     new KyuubiBackendService() with BackendServiceMetric
+
+  /** Native standalone capability, independent of REST/Notebook frontend enablement. */
+  lazy val computeManager: Option[ComputeManager] =
+    Some(new ComputeManager(() => backendService))
+
+  override protected def auxiliaryServices: Seq[Service] = computeManager.toSeq
+
+  private lazy val profileSessions =
+    new ProfileAwareSessionCoordinator(conf, () => computeManager, () => backendService)
+
+  override def openFrontendSession(
+      protocol: TProtocolVersion,
+      authenticatedUser: String,
+      sessionUser: String,
+      password: String,
+      ipAddress: String,
+      configuration: Map[String, String]): SessionHandle =
+    profileSessions.open(
+      protocol,
+      authenticatedUser,
+      sessionUser,
+      password,
+      ipAddress,
+      configuration)
 
   override lazy val frontendServices: Seq[AbstractFrontendService] =
     conf.get(FRONTEND_PROTOCOLS).map(FrontendProtocols.withName).map {

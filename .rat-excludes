@@ -64,6 +64,8 @@ docker/python-for-notebook/**
 # Build scripts
 bin/build-spark-image.sh
 docker/build-spark-image.sh
+# dbt seed data must retain its CSV header and rows without license comments.
+docker/dbt-kyuubi/tests/integration/command_matrix/seeds/command_seed.csv
 extensions/server/kyuubi-oidc-auth/**
 extensions/spark/kyuubi-spark-authz/src/main/scala/org/apache/kyuubi/plugin/spark/authz/ranger/RangerServiceProfile.scala
 extensions/spark/kyuubi-spark-authz/src/test/scala/org/apache/kyuubi/plugin/spark/authz/ranger/RangerServiceProfileSuite.scala

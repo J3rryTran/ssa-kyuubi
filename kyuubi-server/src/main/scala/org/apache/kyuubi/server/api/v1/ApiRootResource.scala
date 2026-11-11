@@ -199,6 +199,12 @@ private[v1] class ApiRootResource extends ApiRequestContext {
   private def noStore(builder: Response.ResponseBuilder): Response =
     builder.header("Cache-Control", "no-store").header("Pragma", "no-cache").build()
 
+  @Path("compute/jobs")
+  def managedCompute: Class[ManagedComputeResource] = classOf[ManagedComputeResource]
+
+  @Path("engine-profiles")
+  def engineProfiles: Class[EngineProfilesResource] = classOf[EngineProfilesResource]
+
   @Path("sessions")
   def sessions: Class[SessionsResource] = classOf[SessionsResource]
 

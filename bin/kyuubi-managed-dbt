@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+
+"""Trusted local executor for the standalone Notebook workload API (not the Gateway product API)."""
+
+import argparse
+from http.cookiejar import CookieJar
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import threading
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import (
+    Request, build_opener, HTTPCookieProcessor, HTTPRedirectHandler,
+)
+from uuid import UUID
+
+
+class ApiError(RuntimeError):
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class NotebookApi:
+    def __init__(self, base):
+        url = urlsplit(base)
+        if url.scheme not in ("http", "https") or not url.hostname or url.username or url.query or url.fragment:
+            raise ApiError("Use a trusted Notebook HTTP(S) API URL without embedded credentials")
+        self.base = base.rstrip("/")
+        self.cookies = CookieJar()
+        self.opener = build_opener(HTTPCookieProcessor(self.cookies), NoRedirect())
+
+    def request(self, method, path, payload=None):
+        headers = {"Accept": "application/json", "Content-Type": "application/json"}
+        bearer = os.environ.get("KYUUBI_MANAGED_API_BEARER_TOKEN", "").strip()
+        if bearer:
+            headers["Authorization"] = "Bearer " + bearer
+        for cookie in self.cookies:
+            if cookie.name == "XSRF-TOKEN":
+                headers["X-XSRF-TOKEN"] = cookie.value
+        data = None if payload is None else json.dumps(payload).encode("utf-8")
+        request = Request(self.base + path, data=data, headers=headers, method=method)
+        try:
+            with self.opener.open(request, timeout=15) as response:
+                value = json.loads(response.read())
+                if not isinstance(value, dict):
+                    raise ApiError("Notebook API returned an unexpected JSON type")
+                return value
+        except HTTPError as error:
+            # Do not echo arbitrary server bodies: they may contain credentials or upstream responses.
+            raise ApiError("Notebook API returned HTTP " + str(error.code), error.code) from None
+        except (URLError, TimeoutError, OSError, ValueError):
+            raise ApiError("Notebook API result unknown; reuse the same client-request-id to reconcile") from None
+
+    def login(self):
+        self.request("GET", "/auth/config")  # Obtain CSRF cookie before LDAP login.
+        if not os.environ.get("KYUUBI_MANAGED_API_BEARER_TOKEN"):
+            user = os.environ.get("KYUUBI_MANAGED_API_USER", "")
+            password = os.environ.get("KYUUBI_MANAGED_API_PASSWORD", "")
+            if not user or not password:
+                raise ApiError("Set Notebook API login credentials in environment variables")
+            self.request("POST", "/auth/login", {"username": user, "password": password})
+
+
+def identifier(value):
+    try:
+        if str(UUID(value)) != value:
+            raise ValueError()
+    except (ValueError, TypeError, AttributeError):
+        raise ApiError("API returned an invalid managed identifier") from None
+    return value
+
+
+def launch_environment(launch, parent):
+    required = ("runId", "attemptId", "allocationId", "profileId", "runnerUser",
+                "effectiveUser", "bindingId", "bindingToken", "threads",
+                "heartbeatIntervalMillis", "commandArguments")
+    if any(key not in launch for key in required):
+        raise ApiError("Incomplete managed launch response; dbt was not started")
+    for key in ("runId", "attemptId", "allocationId", "bindingId"):
+        identifier(launch[key])
+    if launch["profileId"] != "default":
+        identifier(launch["profileId"])
+    args = launch["commandArguments"]
+    if (not isinstance(args, list) or len(args) != 3
+            or args[0] not in ("run", "build", "seed", "test", "snapshot") or args[1] != "--select"
+            or not isinstance(args[2], str) or args[2].startswith("-")):
+        raise ApiError("Invalid server command contract")
+    if type(launch["threads"]) is not int or not 1 <= launch["threads"] <= 32:
+        raise ApiError("Invalid server thread limit")
+    if type(launch["heartbeatIntervalMillis"]) is not int or launch["heartbeatIntervalMillis"] < 1000:
+        raise ApiError("Invalid heartbeat interval")
+    if any(not isinstance(launch[key], str) or not launch[key].strip()
+           for key in ("runnerUser", "effectiveUser", "bindingToken")):
+        raise ApiError("Invalid runner binding")
+    password = parent.get("KYUUBI_MANAGED_THRIFT_PASSWORD", "")
+    if not password:
+        raise ApiError("Set KYUUBI_MANAGED_THRIFT_PASSWORD for the trusted runner")
+    # Do not expose the human's API password/token to dbt/model processes.
+    result = {key: value for key, value in parent.items()
+              if not key.startswith("KYUUBI_MANAGED_") and not key.startswith("DBT_ENV_SECRET_KYUUBI_")}
+    result.update({
+        "KYUUBI_MANAGED_MODE": "1",
+        "KYUUBI_ENGINE_PROFILE_ID": launch["profileId"],
+        "KYUUBI_MANAGED_RUN_ID": launch["runId"],
+        "KYUUBI_MANAGED_ATTEMPT_ID": launch["attemptId"],
+        "KYUUBI_MANAGED_ALLOCATION_ID": launch["allocationId"],
+        "KYUUBI_MANAGED_BINDING_ID": launch["bindingId"],
+        "KYUUBI_MANAGED_BINDING_TOKEN": launch["bindingToken"],
+        "KYUUBI_MANAGED_RUNNER_USER": launch["runnerUser"],
+        "KYUUBI_MANAGED_EFFECTIVE_USER": launch["effectiveUser"],
+        "KYUUBI_MANAGED_THRIFT_PASSWORD": password,
+        "KYUUBI_USER": launch["runnerUser"],
+        "KYUUBI_PASSWORD": password,
+        "KYUUBI_AUTH": "LDAP",
+        "KYUUBI_EFFECTIVE_USER": launch["effectiveUser"],
+        # Common secret profile variable must resolve without forwarding the human's password.
+        "DBT_ENV_SECRET_KYUUBI_DIRECT_PASSWORD": password,
+        # dbt-common uses this prefix to scrub log/error event values before writing logs.
+        "DBT_ENV_SECRET_KYUUBI_BINDING": launch["bindingToken"],
+        "DBT_ENV_SECRET_KYUUBI_PASSWORD": password,
+        "PYTHONUNBUFFERED": "1",
+    })
+    return result
+
+
+def invocation_id(artifact_dir):
+    try:
+        value = json.loads((artifact_dir / "target" / "run_results.json").read_text(encoding="utf-8"))
+        return identifier(value["metadata"]["invocation_id"])
+    except (OSError, ValueError, KeyError, TypeError, ApiError):
+        return None
+
+
+def process_signal(process, signum):
+    if process is not None and process.poll() is None:
+        try:
+            os.killpg(process.pid, signum)
+        except ProcessLookupError:
+            pass
+
+
+def execute_dbt(args, launch, api, url):
+    environment = launch_environment(launch, os.environ)
+    artifact_dir = Path(args.artifacts_dir).resolve() / launch["attemptId"]
+    artifact_dir.mkdir(parents=True, mode=0o700, exist_ok=False)
+    command = [args.dbt_executable, "--no-partial-parse", "--log-path", str(artifact_dir / "logs")]
+    command += launch["commandArguments"]
+    command += ["--threads", str(launch["threads"]), "--project-dir", str(Path(args.project_dir).resolve()),
+                "--profiles-dir", str(Path(args.profiles_dir or args.project_dir).resolve()),
+                "--target-path", str(artifact_dir / "target")]
+    if args.target:
+        command += ["--target", args.target]
+    failed = threading.Event()
+    stop = threading.Event()
+    cancel_signal = 0
+    process = None
+
+    def forward(signum, _frame):
+        nonlocal cancel_signal
+        cancel_signal = signum
+        process_signal(process, signum)
+
+    def heartbeat():
+        interval = launch["heartbeatIntervalMillis"] / 1000
+        # Main thread does no HTTP until this heartbeat worker has stopped.
+        while not stop.wait(interval):
+            try:
+                api.request("POST", url + ":heartbeat", {})
+            except ApiError:
+                print("Managed heartbeat failed; stopping local dbt and reconciling this attempt", file=sys.stderr)
+                failed.set()
+                process_signal(process, signal.SIGTERM)
+                return
+
+    def output():
+        for line in process.stdout:
+            for secret in (launch["bindingToken"], environment["KYUUBI_MANAGED_THRIFT_PASSWORD"]):
+                line = line.replace(secret, "[REDACTED]")
+            print(line, end="", flush=True)
+
+    old_int = signal.signal(signal.SIGINT, forward)
+    old_term = signal.signal(signal.SIGTERM, forward)
+    thread = None
+    output_thread = None
+    code = 70
+    try:
+        if cancel_signal:
+            return 128 + cancel_signal, "CANCELED", None
+        process = subprocess.Popen(command, env=environment, start_new_session=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                   errors="replace")
+        if cancel_signal:
+            process_signal(process, cancel_signal)
+        output_thread = threading.Thread(target=output, daemon=True)
+        output_thread.start()
+        thread = threading.Thread(target=heartbeat, daemon=True)
+        thread.start()
+        termination_started = None
+        while process.poll() is None:
+            if failed.is_set() or cancel_signal:
+                if termination_started is None:
+                    termination_started = time.monotonic()
+                    process_signal(process, cancel_signal or signal.SIGTERM)
+                elif time.monotonic() - termination_started > 10:
+                    process_signal(process, signal.SIGKILL)
+            try:
+                process.wait(timeout=0.25)
+            except subprocess.TimeoutExpired:
+                pass
+        code = process.returncode
+    except OSError:
+        print("Could not start dbt; completing the existing attempt as FAILED", file=sys.stderr)
+    finally:
+        stop.set()
+        if thread:
+            thread.join(timeout=16)
+        if output_thread:
+            output_thread.join(timeout=5)
+        signal.signal(signal.SIGINT, old_int)
+        signal.signal(signal.SIGTERM, old_term)
+    if cancel_signal:
+        return 128 + cancel_signal, "CANCELED", invocation_id(artifact_dir)
+    if code < 0:
+        code = 128 - code
+    if failed.is_set() and code == 0:
+        code = 70
+    return min(code, 255), "SUCCEEDED" if code == 0 else "FAILED", invocation_id(artifact_dir)
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--api-base", required=True, help="Notebook URL ending /api/v1, NOT Gateway")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--job-id")
+    source.add_argument("--retry-attempt-id")
+    parser.add_argument("--client-request-id", required=True, help="Stable key for this dispatch; never reuse for a new run")
+    parser.add_argument("--project-dir", default=".")
+    parser.add_argument("--profiles-dir")
+    parser.add_argument("--target")
+    parser.add_argument("--dbt-executable", default="dbt")
+    parser.add_argument("--artifacts-dir", default=".kyuubi-managed-artifacts")
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    if not (Path(args.project_dir) / "dbt_project.yml").is_file():
+        raise ApiError("project-dir must contain dbt_project.yml")
+    if not os.environ.get("KYUUBI_MANAGED_THRIFT_PASSWORD"):
+        raise ApiError("Trusted runner password is required before preparing a workload")
+    api = NotebookApi(args.api_base)
+    api.login()
+    path = ("/dbt-jobs/" + identifier(args.job_id) + ":prepare-managed-cli" if args.job_id
+            else "/dbt-job-attempts/" + identifier(args.retry_attempt_id) + ":retry")
+    prepared = api.request("POST", path, {"clientRequestId": args.client_request_id})
+    attempt_id = identifier(prepared.get("attemptId"))
+    url = "/dbt-job-attempts/" + attempt_id
+    print("run={} attempt={} allocation={} state={}".format(
+        prepared.get("runId"), attempt_id, prepared.get("allocationId"), prepared.get("state")), flush=True)
+    if prepared.get("state") != "PREPARED":
+        raise ApiError("Attempt already claimed/finished; inspect status, do not rerun the same attempt")
+    try:
+        launch = api.request("POST", url + ":launch", {})
+        code, outcome, invocation = execute_dbt(args, launch, api, url)
+    except (ApiError, OSError, KeyboardInterrupt) as error:
+        if isinstance(error, ApiError) and error.status == 409:
+            # Another wrapper won launch CAS. Never cancel that wrapper's active attempt.
+            raise ApiError("Attempt launch already claimed; dbt was not started here") from None
+        try:
+            api.request("POST", url + ":cancel", {})
+        except ApiError:
+            pass  # Reconcile existing attempt; Gateway heartbeat/deadline fences attach and cleans up.
+        raise ApiError("Launch result unknown or execution interrupted; inspect attempt " + attempt_id) from None
+    payload = {"outcome": outcome, "exitCode": code}
+    if invocation:
+        payload["dbtInvocationId"] = invocation
+    try:
+        result = api.request("POST", url + ":complete", payload)
+    except KeyboardInterrupt:
+        try:
+            api.request("POST", url + ":cancel", {})
+        except ApiError:
+            pass
+        return 130
+    except ApiError:
+        # Completion is idempotent for the exact same outcome/exit/invocation. Never resubmit dbt.
+        try:
+            result = api.request("POST", url + ":complete", payload)
+        except ApiError:
+            print("Completion unknown; reconcile existing attempt " + attempt_id, file=sys.stderr)
+            return code if code else 70
+    print("attempt={} workload={} cleanup={}".format(
+        attempt_id, result.get("workloadState"), result.get("cleanupState")), flush=True)
+    if result.get("workloadState") != outcome:
+        return code if code else 70
+    return code
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except ApiError as error:
+        print(str(error), file=sys.stderr)
+        sys.exit(70)
+    except KeyboardInterrupt:
+        sys.exit(130)
