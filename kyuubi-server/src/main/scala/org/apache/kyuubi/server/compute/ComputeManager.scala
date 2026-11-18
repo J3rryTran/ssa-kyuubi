@@ -25,6 +25,7 @@ import scala.util.control.NonFatal
 import org.apache.kyuubi.Logging
 import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.server.engineprofile._
+import org.apache.kyuubi.server.metadata.jdbc.JDBCMetadataStoreConf.METADATA_STORE_JDBC_DATABASE_TYPE
 import org.apache.kyuubi.service.{AbstractService, BackendService, ServiceState}
 import org.apache.kyuubi.util.ThreadUtils
 
@@ -66,6 +67,10 @@ class ComputeManager(
       info("kyuubi.compute.lifecycle.enabled is obsolete; compute always supervises allocations")
     }
     ManagedComputeDeploymentValidator.validate(settings)
+    if (settings.get(METADATA_STORE_JDBC_DATABASE_TYPE) == "SQLITE") {
+      warn("Standalone compute is using SQLite metadata: only a single Gateway is supported. " +
+        "Use shared MySQL/PostgreSQL metadata before deploying multiple Gateway replicas.")
+    }
     try {
       profileStore = EngineProfileStore.create(settings)
       _engineProfiles = new EngineProfileService(settings, profileStore)

@@ -43,12 +43,16 @@ object ComputeConf {
       .createWithDefault(false)
 
   val COMPUTE_HA_REQUIRED: ConfigEntry[Boolean] =
-    buildConf("kyuubi.compute.ha.required")
-      .doc("Require shared MySQL/PostgreSQL metadata. Disable only for single-process tests.")
+    buildConf("kyuubi.compute.managed.ha.required")
+      .withAlternative("kyuubi.compute.ha.required")
+      .doc("Require shared MySQL/PostgreSQL metadata when managed JOBs are enabled. " +
+        "Defaults to false for compatibility with the integrated Notebook deployment. " +
+        "Enable for multi-replica managed deployments; SQLite is only supported with " +
+        "a single Gateway. kyuubi.compute.ha.required is accepted as a compatibility alias.")
       .version("1.10.3")
       .serverOnly
       .booleanConf
-      .createWithDefault(true)
+      .createWithDefault(false)
 
   val COMPUTE_SCHEMA_INIT: ConfigEntry[Boolean] =
     buildConf("kyuubi.compute.store.schema.init")

@@ -175,13 +175,10 @@ class ComputeDomainSuite extends ComputeTestBase {
       .contains("kyuubi.internal.compute.allocation.id"))
   }
 
-  test("HA validation rejects local SQLite; lifecycle needs no separate enable flag") {
+  test("interactive SQLite needs no HA override or separate lifecycle enable flag") {
     val settings = conf.clone()
-    settings.set(ComputeConf.COMPUTE_HA_REQUIRED, true)
-    intercept[org.apache.kyuubi.KyuubiException] {
-      ManagedComputeDeploymentValidator.validate(settings)
-    }
-    settings.set(ComputeConf.COMPUTE_HA_REQUIRED, false)
+    assert(settings.getOption(ComputeConf.COMPUTE_HA_REQUIRED.key).isEmpty)
+    assert(!settings.get(ComputeConf.COMPUTE_HA_REQUIRED))
     settings.set("kyuubi.compute.lifecycle.enabled", "false")
     ManagedComputeDeploymentValidator.validate(settings)
   }

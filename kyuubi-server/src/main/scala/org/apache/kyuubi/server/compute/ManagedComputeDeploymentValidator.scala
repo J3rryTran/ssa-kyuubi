@@ -67,15 +67,12 @@ object ManagedComputeDeploymentValidator {
         conf.get(COMPUTE_JOB_HEARTBEAT_TIMEOUT) < conf.get(COMPUTE_JOB_TIMEOUT),
         "JOB heartbeat timeout must be shorter than JOB deadline")
     }
-    // Preserve an old stricter managed HA setting, but do not require a second HA flag.
-    val legacyManagedHa = conf.getOption("kyuubi.compute.managed.ha.required")
-      .map(COMPUTE_HA_REQUIRED.valueConverter).contains(true)
-    if (conf.get(COMPUTE_HA_REQUIRED) ||
-      (conf.get(COMPUTE_MANAGED_ENABLED) && legacyManagedHa)) {
+    // Match the integrated Notebook contract: HA is opt-in and scoped to managed JOBs.
+    if (conf.get(COMPUTE_MANAGED_ENABLED) && conf.get(COMPUTE_HA_REQUIRED)) {
       requireSetting(
         Set("MYSQL", "POSTGRESQL").contains(
           conf.get(METADATA_STORE_JDBC_DATABASE_TYPE)),
-        "HA compute requires shared MySQL/PostgreSQL; SQLite is only for local tests")
+        "managed HA jobs require shared MySQL/PostgreSQL; SQLite is only for single-Gateway tests")
     }
   }
 }

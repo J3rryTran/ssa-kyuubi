@@ -481,15 +481,39 @@ class JdbcServiceAccountProxyIntegrationSuite extends ComputeTestBase {
     }
   }
 
-  integration("public discovery and denied credentials do not disclose passwords or auth query") {
-    val response = call("GET", "/authentication/config", credential = None)
-    assert(response.statusCode() === 200)
-    Seq(
+  integration("removed discovery and denied credentials do not disclose passwords or auth query") {
+    val deniedPassword = "incorrect-fixture-discovery-password"
+    val deniedCredential = basic(database.serviceUser, deniedPassword)
+    val sensitiveValues = Seq(
       database.servicePassword,
       database.replacementPassword,
+      deniedPassword,
+      deniedCredential,
       "secret_hash",
-      "authentication.jdbc")
-      .foreach(value => assert(!response.body().contains(value)))
-    assert(json(response).path("authType").asText() === "CUSTOM")
+      "authentication.jdbc") ++ conf.get(AUTHENTICATION_JDBC_PASSWORD).toSeq ++
+      conf.get(AUTHENTICATION_JDBC_QUERY).toSeq
+    roots.indices.foreach { replica =>
+      // BFF discovery was removed. Authenticate first to distinguish a missing route
+      // from the filter's rejection of an unauthenticated request.
+      assert(call("GET", "/engine-profiles", replica = replica).statusCode() === 200)
+      val anonymous = call("GET", "/authentication/config", credential = None, replica = replica)
+      assert(anonymous.statusCode() === 401)
+      val removed = call("GET", "/authentication/config", replica = replica)
+      assert(removed.statusCode() === 404)
+      val denied = call(
+        "GET",
+        "/engine-profiles",
+        credential = Some(deniedCredential),
+        replica = replica)
+      assert(denied.statusCode() === 403)
+      Seq(anonymous, removed, denied).foreach { response =>
+        val exposed = response.body() + response.headers().map().toString
+        sensitiveValues.foreach { value =>
+          assert(!exposed.contains(value), "HTTP response must not disclose authentication secrets")
+        }
+        assert(!response.headers().firstValue("Location").isPresent)
+      }
+    }
+    assert(sessions.isEmpty)
   }
 }

@@ -295,7 +295,7 @@ class ManagedComputeServiceSuite extends ComputeTestBase {
       conf.clone.set(COMPUTE_ATTACH_RESERVATION_TTL, conf.get(COMPUTE_BINDING_TTL)),
       conf.clone.set(COMPUTE_JOB_HEARTBEAT_TIMEOUT, conf.get(COMPUTE_JOB_TIMEOUT)),
       conf.clone.set(COMPUTE_HA_REQUIRED, true),
-      conf.clone.set("kyuubi.compute.managed.ha.required", "true")).foreach { invalid =>
+      conf.clone.set("kyuubi.compute.ha.required", "true")).foreach { invalid =>
       intercept[org.apache.kyuubi.KyuubiException] {
         ManagedComputeDeploymentValidator.validate(invalid)
       }

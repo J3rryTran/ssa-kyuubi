@@ -55,7 +55,6 @@ trait ComputeTestBase extends KyuubiFunSuite {
       .set(HA_ADDRESSES, zkServer.getConnectString)
       .set(HA_NAMESPACE, s"standalone-test-${UUID.randomUUID()}")
       .set(ComputeConf.COMPUTE_SCHEMA_INIT, true)
-      .set(ComputeConf.COMPUTE_HA_REQUIRED, false)
       .set(ComputeConf.COMPUTE_BINDING_TRUSTED_RUNNER_USERS, Set("dbt-runner", "notebook-runner"))
     configureTest(conf)
     manager = new ComputeManager(() =>
