@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "fixtureReviewed": false,
+  "users": ["hieunm29", "khoanv26"],
+  "note": "Example only. Review real policies/fixture, including COUNT(*), before setting fixtureReviewed=true. No policy or data is created by this file.",
+  "cases": [
+    {"id": "table-sql", "category": "table", "api": "sql", "sql": "SELECT id, v FROM lakehouse.gluten_poc_fixture.source_data", "expect": {"hieunm29": {"outcome": "ALLOW", "rows": [[1, "alpha"], [2, "beta"]]}, "khoanv26": {"outcome": "DENY"}}},
+    {"id": "table-dataframe", "category": "table", "api": "dataframe", "table": "lakehouse.gluten_poc_fixture.source_data", "columns": ["id", "v"], "expect": {"hieunm29": {"outcome": "ALLOW", "rows": [[1, "alpha"], [2, "beta"]]}, "khoanv26": {"outcome": "DENY"}}},
+    {"id": "column-sql", "category": "column", "api": "sql", "sql": "SELECT v FROM lakehouse.gluten_poc_fixture.source_data", "expect": {"hieunm29": {"outcome": "ALLOW", "rows": [["alpha"], ["beta"]]}, "khoanv26": {"outcome": "DENY"}}},
+    {"id": "column-dataframe", "category": "column", "api": "dataframe", "table": "lakehouse.gluten_poc_fixture.source_data", "columns": ["v"], "expect": {"hieunm29": {"outcome": "ALLOW", "rows": [["alpha"], ["beta"]]}, "khoanv26": {"outcome": "DENY"}}},
+    {"id": "count-sql", "category": "count", "api": "sql", "sql": "SELECT count(*) AS n FROM lakehouse.gluten_poc_fixture.source_data", "expect": {"hieunm29": {"outcome": "ALLOW", "rows": [[2]]}, "khoanv26": {"outcome": "DENY"}}},
+    {"id": "count-dataframe", "category": "count", "api": "dataframe", "table": "lakehouse.gluten_poc_fixture.source_data", "count": true, "expect": {"hieunm29": {"outcome": "ALLOW", "rows": [[2]]}, "khoanv26": {"outcome": "DENY"}}},
+    {"id": "view-sql", "category": "view", "api": "sql", "sql": "SELECT id, v FROM lakehouse.gluten_poc_fixture.public_view", "expect": {"hieunm29": {"outcome": "ALLOW", "rows": [[1, "alpha"]]}, "khoanv26": {"outcome": "DENY"}}},
+    {"id": "view-dataframe", "category": "view", "api": "dataframe", "table": "lakehouse.gluten_poc_fixture.public_view", "columns": ["id", "v"], "expect": {"hieunm29": {"outcome": "ALLOW", "rows": [[1, "alpha"]]}, "khoanv26": {"outcome": "DENY"}}}
+  ]
+}
