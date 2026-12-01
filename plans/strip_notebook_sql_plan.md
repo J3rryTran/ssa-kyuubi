@@ -404,7 +404,7 @@ charts/kyuubi/
 | Image | Dockerfile | Giữ/Bỏ |
 |---|---|---|
 | **Kyuubi Server** | `docker/Dockerfile` | ✅ Giữ, sửa bỏ notebook CSS check |
-| **PySpark Notebook Engine** | `docker/python-for-notebook/Dockerfile.spark-py311` | ⚠️ Đổi thành Spark engine image (bỏ notebook Python packages, giữ authz + connectors) |
+| **PySpark Notebook Engine** | `docker/python-for-notebook/Dockerfile.spark-py310` | ⚠️ Đổi thành Spark engine image (bỏ notebook Python packages, giữ authz + connectors) |
 | **Spark Image Builder** | `bin/build-spark-image.sh` | ✅ Giữ |
 | **Playground** | `docker/playground/compose.yml` | ⚠️ Tùy chọn giữ cho dev |
 

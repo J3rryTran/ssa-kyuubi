@@ -22,6 +22,10 @@ import java.util.concurrent.{Callable, CountDownLatch, Executors, TimeUnit}
 
 import scala.collection.JavaConverters._
 
+import com.fasterxml.jackson.databind.ObjectMapper
+import org.apache.hadoop.conf.Configuration
+import org.apache.hadoop.fs.{Path => HadoopPath}
+
 import org.apache.kyuubi.{KyuubiException, KyuubiFunSuite}
 import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.ha.HighAvailabilityConf.{HA_ADDRESSES, HA_NAMESPACE}
@@ -184,5 +188,49 @@ class S3EngineProfileStoreSuite extends KyuubiFunSuite {
         }
       }
     } finally engineProfiles.close()
+  }
+
+  test("native JSON roundtrip, stale CAS and legacy missing fields preserve configuration") {
+    val root = Files.createTempDirectory("kyuubi-profile-native-json")
+    val first = store(root, "s3-native-json")
+    val second = store(root, "s3-native-json")
+    try {
+      first.initialize()
+      second.initialize()
+      val native = first.create(profile("native").copy(
+        acceleration = EngineProfileAcceleration.GLUTEN_VELOX,
+        nativeMemoryPerExecutor = Some("2g")))
+      assert(second.getById(native.profileId).contains(native))
+      val off = second.update(
+        native.copy(acceleration = EngineProfileAcceleration.NONE, nativeMemoryPerExecutor = None),
+        native.version).get
+      assert(first.update(native, native.version).isEmpty)
+      assert(first.getById(off.profileId).contains(off))
+      // Remove just the new properties to represent a genuine pre-Task-3 owner document.
+      val files = Files.list(root)
+      val path =
+        try files.iterator().asScala.find(_.toString.endsWith(".json")).get
+        finally files.close()
+      val mapper = new ObjectMapper
+      val document = mapper.readTree(Files.readAllBytes(path))
+      val oldProfile = document.path("profiles").get(0)
+        .asInstanceOf[com.fasterxml.jackson.databind.node.ObjectNode]
+      oldProfile.remove("acceleration")
+      oldProfile.remove("nativeMemoryPerExecutor")
+      // The store uses Hadoop LocalFileSystem, which maintains a companion .crc file.
+      // Write the legacy fixture through the same API so its checksum remains consistent.
+      // Do not disable checksum validation or close the cached filesystem shared with the store.
+      val hadoopPath = new HadoopPath(path.toUri)
+      val output = hadoopPath.getFileSystem(new Configuration()).create(hadoopPath, true)
+      try output.write(mapper.writeValueAsBytes(document))
+      finally output.close()
+      val legacy = second.getById(off.profileId).get
+      assert(legacy.acceleration === EngineProfileAcceleration.NONE)
+      assert(legacy.nativeMemoryPerExecutor.isEmpty)
+      assert(legacy.version === off.version)
+    } finally {
+      first.close()
+      second.close()
+    }
   }
 }

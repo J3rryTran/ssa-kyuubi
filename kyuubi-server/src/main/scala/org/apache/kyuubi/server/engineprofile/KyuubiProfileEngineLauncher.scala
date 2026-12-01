@@ -89,8 +89,14 @@ class KyuubiProfileEngineLauncher(
   private def release(allocation: ComputeAllocation, error: Throwable): Unit = {
     warn(s"Engine bootstrap failed for allocation ${allocation.id}", error)
     try {
-      store.recordLaunchFailure(allocation.id, "Engine bootstrap failed")
-      allocations.requestRelease(allocation.id, "Engine bootstrap failed")
+      val failure =
+        if (allocation.launchSnapshot.acceleration == EngineProfileAcceleration.GLUTEN_VELOX) {
+          "Gluten/Velox engine bootstrap failed; no fallback"
+        } else {
+          "Engine bootstrap failed"
+        }
+      store.recordLaunchFailure(allocation.id, failure)
+      allocations.requestRelease(allocation.id, failure)
     } catch {
       case NonFatal(cleanupError) =>
         warn(s"Could not request bootstrap cleanup for allocation ${allocation.id}", cleanupError)

@@ -28,7 +28,7 @@ import org.apache.kyuubi.config.KyuubiConf.ENGINE_IDLE_TIMEOUT
 import org.apache.kyuubi.ha.HighAvailabilityConf.HA_NAMESPACE
 import org.apache.kyuubi.ha.client.zookeeper.ZookeeperClientProvider
 import org.apache.kyuubi.server.compute.ComputeConf._
-import org.apache.kyuubi.server.engineprofile.{EngineProfileCapabilities, EngineProfilePrincipal, EngineProfileService, EngineProfileSnapshot}
+import org.apache.kyuubi.server.engineprofile.{EngineProfileCapabilities, EngineProfileLaunchResolver, EngineProfilePrincipal, EngineProfileService, EngineProfileSnapshot}
 import org.apache.kyuubi.shaded.curator.framework.CuratorFramework
 import org.apache.kyuubi.shaded.curator.framework.recipes.locks.InterProcessMutex
 
@@ -92,7 +92,6 @@ class ComputeAllocationService(
   private val maxJobsGlobal = conf.get(COMPUTE_JOB_MAX_CONCURRENT_GLOBAL)
   private val discoveryNamespace =
     s"${conf.get(HA_NAMESPACE)}_${KYUUBI_VERSION}_USER_SPARK_SQL"
-  private val runtimeImageReference = profiles.runtimeImageReference
 
   def initialize(): Unit = coordinator.initialize()
 
@@ -227,6 +226,7 @@ class ComputeAllocationService(
 
   def routingConfiguration(allocation: ComputeAllocation): Map[String, String] = {
     val launch = allocation.launchSnapshot
+    EngineProfileLaunchResolver.validateFrozen(launch)
     val profileSnapshot = EngineProfileSnapshot(
       profileId = launch.profileId,
       owner = launch.profileOwner,
@@ -236,7 +236,9 @@ class ComputeAllocationService(
       notebookRuntimeIdleTimeout = launch.notebookRuntimeIdleTimeout,
       engineIdleTimeout = launch.engineIdleTimeout,
       pythonEnvironmentRevisionId = launch.pythonEnvironmentRevisionId,
-      profileVersion = launch.profileVersion)
+      profileVersion = launch.profileVersion,
+      acceleration = launch.acceleration,
+      nativeMemoryPerExecutor = launch.nativeMemoryPerExecutor)
     val jobLifecycleConfig = if (allocation.mode == ComputeMode.JOB) {
       // A managed attempt owns cleanup. Do not let Spark disappear between models/cells merely
       // because every client session is temporarily closed.
@@ -273,7 +275,14 @@ class ComputeAllocationService(
           "spark.kubernetes.driver.label.kyuubi-compute-workload" -> workload,
           "spark.kubernetes.executor.label.kyuubi-compute-workload" -> workload)
       }.getOrElse(Map.empty)
-    launch.sparkConfig ++
+    val images = launch.runtimeImageReference.map { driver =>
+      Map(
+        EngineProfileLaunchResolver.CommonImage -> driver,
+        EngineProfileLaunchResolver.DriverImage -> driver,
+        EngineProfileLaunchResolver.ExecutorImage -> launch.executorImageReference.getOrElse(
+          driver))
+    }.getOrElse(Map.empty[String, String])
+    images ++ launch.sparkConfig ++
       launch.pythonEnvironmentConfig ++
       EngineProfileSnapshot.engineSessionConfig(profileSnapshot) ++
       EngineProfileSnapshot.clientSessionCleanupConfig(
@@ -612,7 +621,7 @@ class ComputeAllocationService(
   private def prepareAuthorizedProfile(
       principal: EngineProfilePrincipal,
       profileId: String): Unit = {
-    profiles.snapshotForUse(profileId, principal)
+    EngineProfileCapabilities.requireSupported(profiles.snapshotForUse(profileId, principal))
   }
 
   private def allocationOf(
@@ -643,17 +652,7 @@ class ComputeAllocationService(
       subdomain = subdomain,
       discoveryNamespace = discoveryNamespace,
       engineKey = engineKey,
-      launchSnapshot = ComputeLaunchSnapshot(
-        profileId = profileSnapshot.profileId,
-        profileOwner = profileSnapshot.owner,
-        profileVersion = profileSnapshot.profileVersion,
-        sparkConfig = profileSnapshot.sparkConfig,
-        capturedAt = profileSnapshot.capturedAt,
-        notebookRuntimeIdleTimeout = profileSnapshot.notebookRuntimeIdleTimeout,
-        engineIdleTimeout = profileSnapshot.engineIdleTimeout,
-        pythonEnvironmentRevisionId = None,
-        runtimeImageReference = runtimeImageReference,
-        pythonEnvironmentConfig = Map.empty),
+      launchSnapshot = profiles.resolveLaunch(profileSnapshot),
       state = ComputeAllocationState.RESERVED,
       controllerId = None,
       controllerGeneration = 0L,
@@ -703,6 +702,12 @@ class ComputeAllocationService(
       existing.profileId != snapshot.profileId || existing.mode != ComputeMode.INTERACTIVE) {
       throw new KyuubiException("Open engine identity belongs to an incompatible allocation")
     }
+    if (existing.launchSnapshot.acceleration != snapshot.acceleration ||
+      existing.launchSnapshot.nativeMemoryPerExecutor != snapshot.nativeMemoryPerExecutor ||
+      existing.launchSnapshot.profileVersion != snapshot.profileVersion) {
+      throw ComputeException.versionConflict(
+        "Profile launch selection differs from the open allocation; stop and release it first")
+    }
     if (!Set(
         ComputeAllocationState.RESERVED,
         ComputeAllocationState.STARTING,
@@ -740,8 +745,10 @@ class ComputeAllocationService(
   }
 
   private def isReservedClientKey(key: String): Boolean = {
-    val normalized = key.trim.toLowerCase(java.util.Locale.ROOT)
+    val normalized = org.apache.kyuubi.server.engineprofile.EngineProfileSessionConfigResolver
+      .canonicalKey(key)
     normalized.startsWith("spark.") && !normalized.startsWith("spark.sql.") ||
+    EngineProfileLaunchResolver.isStaticSqlKey(normalized) ||
     normalized.startsWith("kyuubi.compute.") ||
     normalized == ComputeAllocationService.InternalAllocationIdKey ||
     normalized == "hive.server2.proxy.user" || normalized == "kyuubi.engine.type" ||

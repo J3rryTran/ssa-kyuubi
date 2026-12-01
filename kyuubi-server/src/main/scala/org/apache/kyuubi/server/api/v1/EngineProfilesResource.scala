@@ -39,14 +39,19 @@ case class EngineProfileView(
     updatedAt: Long,
     profileToken: String,
     available: Boolean,
-    unavailableReason: Option[String])
+    unavailableReason: Option[String],
+    acceleration: String,
+    nativeMemoryPerExecutor: Option[String],
+    resourceEstimate: EngineProfileResourceEstimate)
 
 private[v1] object EngineProfileRequests {
   private val Fields = Set(
     "name",
     "sparkConfig",
     "notebookRuntimeIdleTimeout",
-    "engineIdleTimeout")
+    "engineIdleTimeout",
+    "acceleration",
+    "nativeMemoryPerExecutor")
 
   def parse(body: JsonNode): UpsertEngineProfileRequest = {
     if (body == null || !body.isObject) {
@@ -70,6 +75,13 @@ private[v1] object EngineProfileRequests {
     request.setName(string("name"))
     request.setNotebookRuntimeIdleTimeout(string("notebookRuntimeIdleTimeout"))
     request.setEngineIdleTimeout(string("engineIdleTimeout"))
+    Seq("acceleration", "nativeMemoryPerExecutor").foreach { name =>
+      if (body.has(name) && body.get(name).isNull) {
+        throw ComputeException.invalid(s"$name must not be null; omit it to preserve the value")
+      }
+    }
+    request.setAcceleration(string("acceleration"))
+    request.setNativeMemoryPerExecutor(string("nativeMemoryPerExecutor"))
     Option(body.get("sparkConfig")).filterNot(_.isNull).foreach { config =>
       if (!config.isObject) {
         throw ComputeException.invalid("sparkConfig must be a string map")
@@ -85,18 +97,22 @@ private[v1] object EngineProfileRequests {
     request
   }
 
-  def view(profile: EngineProfile): EngineProfileView = EngineProfileView(
-    profile.profileId,
-    profile.name,
-    profile.owner,
-    EngineProfileService.defaultResourceConfig(Map.empty, profile.sparkConfig),
-    profile.notebookRuntimeIdleTimeout,
-    profile.engineIdleTimeout,
-    profile.createdAt,
-    profile.updatedAt,
-    EngineProfileToken(profile),
-    profile.pythonEnvironmentRevisionId.isEmpty,
-    profile.pythonEnvironmentRevisionId.map(_ => "UNSUPPORTED_CAPABILITY"))
+  def view(profile: EngineProfile, service: EngineProfileService): EngineProfileView =
+    EngineProfileView(
+      profile.profileId,
+      profile.name,
+      profile.owner,
+      EngineProfileService.defaultResourceConfig(Map.empty, profile.sparkConfig),
+      profile.notebookRuntimeIdleTimeout,
+      profile.engineIdleTimeout,
+      profile.createdAt,
+      profile.updatedAt,
+      EngineProfileToken(profile),
+      service.unavailableReason(profile).isEmpty,
+      service.unavailableReason(profile),
+      profile.acceleration,
+      profile.nativeMemoryPerExecutor,
+      service.resourceEstimate(profile))
 
   def expectedVersion(profile: EngineProfile, ifMatch: String): Long = {
     if (ifMatch == null || ifMatch.trim.isEmpty) {
@@ -117,9 +133,12 @@ private[v1] object EngineProfileRequests {
 private[v1] class EngineProfilesResource extends ComputeApiSupport {
   import EngineProfileRequests._
 
+  private def profileView(profile: EngineProfile): EngineProfileView =
+    view(profile, compute.engineProfiles)
+
   @GET
   def list(): Response = computeCall {
-    Response.ok(compute.engineProfiles.list(principal).map(view))
+    Response.ok(compute.engineProfiles.list(principal).map(profileView))
       .header("Cache-Control", "no-store").build()
   }
 
@@ -130,7 +149,11 @@ private[v1] class EngineProfilesResource extends ComputeApiSupport {
     Response.ok(Map(
       "profileId" -> EngineProfileService.DefaultProfileId,
       "readOnly" -> true,
-      "sparkConfig" -> compute.engineProfiles.defaultResourceConfig))
+      "sparkConfig" -> compute.engineProfiles.defaultResourceConfig,
+      "acceleration" -> EngineProfileAcceleration.NONE,
+      "nativeMemoryPerExecutor" -> None,
+      "resourceEstimate" -> compute.engineProfiles.defaultResourceEstimate,
+      "accelerationCapabilities" -> compute.engineProfiles.accelerationCapabilities))
       .header("Cache-Control", "no-store").build()
   }
 
@@ -141,7 +164,7 @@ private[v1] class EngineProfilesResource extends ComputeApiSupport {
       defaultConfig()
     } else {
       val profile = compute.engineProfiles.getOwned(profileId, principal)
-      Response.ok(view(profile)).tag(EngineProfileToken(profile))
+      Response.ok(profileView(profile)).tag(EngineProfileToken(profile))
         .header("Cache-Control", "no-store").build()
     }
   }
@@ -149,7 +172,7 @@ private[v1] class EngineProfilesResource extends ComputeApiSupport {
   @POST
   def create(body: JsonNode): Response = computeCall {
     val profile = compute.engineProfiles.create(principal, parse(body))
-    Response.status(201).entity(view(profile)).tag(EngineProfileToken(profile))
+    Response.status(201).entity(profileView(profile)).tag(EngineProfileToken(profile))
       .header("Cache-Control", "no-store").build()
   }
 
@@ -164,7 +187,7 @@ private[v1] class EngineProfilesResource extends ComputeApiSupport {
     val current = compute.engineProfiles.getOwned(profileId, actor)
     val version = expectedVersion(current, ifMatch)
     val saved = compute.engineProfiles.update(profileId, actor, parse(body), Some(version))
-    Response.ok(view(saved)).tag(EngineProfileToken(saved))
+    Response.ok(profileView(saved)).tag(EngineProfileToken(saved))
       .header("Cache-Control", "no-store").build()
   }
 

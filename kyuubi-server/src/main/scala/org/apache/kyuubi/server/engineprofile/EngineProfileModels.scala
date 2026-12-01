@@ -36,13 +36,17 @@ case class EngineProfile(
     createdAt: Long,
     updatedAt: Long,
     pythonEnvironmentRevisionId: Option[String] = None,
-    private[server] version: Long = 1L)
+    private[server] version: Long = 1L,
+    acceleration: String = EngineProfileAcceleration.NONE,
+    nativeMemoryPerExecutor: Option[String] = None)
 
 class UpsertEngineProfileRequest {
   @BeanProperty var name: String = _
   @BeanProperty var sparkConfig: java.util.Map[String, String] = _
   @BeanProperty var notebookRuntimeIdleTimeout: String = _
   @BeanProperty var engineIdleTimeout: String = _
+  @BeanProperty var acceleration: String = _
+  @BeanProperty var nativeMemoryPerExecutor: String = _
 }
 
 /** No binding credential or internal launch settings are exposed in this projection. */

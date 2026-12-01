@@ -25,9 +25,11 @@ import java.util.UUID
 import scala.collection.JavaConverters._
 import scala.util.control.NonFatal
 
-import org.apache.kyuubi.{Logging, Utils}
+import org.apache.kyuubi.{Logging, SCALA_COMPILE_VERSION, Utils}
 import org.apache.kyuubi.config.KyuubiConf
+import org.apache.kyuubi.engine.spark.SparkProcessBuilder
 import org.apache.kyuubi.server.compute.{ComputeErrorCode, ComputeException}
+import org.apache.kyuubi.util.JavaUtils
 
 /**
  * Authenticated identity used to manage or consume an engine profile.
@@ -52,7 +54,9 @@ case class EngineProfileSnapshot(
     notebookRuntimeIdleTimeout: Option[String] = None,
     engineIdleTimeout: Option[String] = None,
     pythonEnvironmentRevisionId: Option[String] = None,
-    profileVersion: Long = 1L)
+    profileVersion: Long = 1L,
+    acceleration: String = EngineProfileAcceleration.NONE,
+    nativeMemoryPerExecutor: Option[String] = None)
 
 object EngineProfileSnapshot {
 
@@ -110,7 +114,17 @@ object EngineProfileSnapshot {
  */
 class EngineProfileService(
     conf: KyuubiConf,
-    profileStore: EngineProfileStore) extends Logging {
+    profileStore: EngineProfileStore,
+    suppliedAccelerationPolicy: EngineProfileAccelerationPolicy = null)
+  extends Logging {
+
+  private val launchResolver = new EngineProfileLaunchResolver(conf)
+  // The optional dependency is used by contract tests; deployed services use Spark configuration.
+  private val accelerationPolicy =
+    Option(suppliedAccelerationPolicy).getOrElse(launchResolver.policy)
+
+  private[server] def resolveLaunch(snapshot: EngineProfileSnapshot)
+      : org.apache.kyuubi.server.compute.ComputeLaunchSnapshot = launchResolver.resolve(snapshot)
 
   @volatile private var beforeUpdate: (EngineProfilePrincipal, EngineProfile) => Unit =
     (_, _) => throw ComputeException.invalid("Profile mutation guard is not installed")
@@ -139,6 +153,30 @@ class EngineProfileService(
   def defaultResourceConfig: Map[String, String] =
     EngineProfileService.defaultResourceConfig(serverSparkDefaults, conf.getAll)
 
+  def accelerationCapabilities: EngineProfileAccelerationCapabilities =
+    accelerationPolicy.capabilities
+
+  def defaultResourceEstimate: EngineProfileResourceEstimate = resourceEstimate(EngineProfile(
+    EngineProfileService.DefaultProfileId,
+    EngineProfileService.DefaultProfileId,
+    EngineProfileService.DefaultProfileId,
+    "",
+    Map.empty,
+    None,
+    None,
+    0L,
+    0L))
+
+  def resourceEstimate(profile: EngineProfile): EngineProfileResourceEstimate =
+    accelerationPolicy.estimate(profile, resourceSettings(profile))
+
+  def unavailableReason(profile: EngineProfile): Option[String] =
+    profile.pythonEnvironmentRevisionId.map(_ => "UNSUPPORTED_CAPABILITY")
+      .orElse(accelerationPolicy.unavailableReason(profile))
+
+  private def resourceSettings(profile: EngineProfile): Map[String, String] =
+    serverSparkDefaults ++ conf.getAll ++ profile.sparkConfig
+
   /** Exact Spark runtime image configured by the server, when Kubernetes mode declares one. */
   def runtimeImageReference: Option[String] =
     conf.getAll.get(EngineProfileService.SparkContainerImage)
@@ -152,13 +190,33 @@ class EngineProfileService(
         "spark.master",
         "spark.submit.deployMode",
         "spark.kubernetes.namespace",
-        "spark.kubernetes.context").contains(key)
+        "spark.kubernetes.context").contains(key) ||
+      EngineProfileLaunchResolver.FrozenKeys.contains(key) ||
+      EngineProfileLaunchResolver.isOperatorNativeTuning(key)
     }
 
   private def serverSparkDefaults: Map[String, String] = {
+    // Match ProcBuilder's development-home fallback too. Otherwise freezing absent keys as
+    // empty could accidentally remove Ranger/Iceberg loaded by spark-submit from that home.
+    val patterns = if (SCALA_COMPILE_VERSION == "2.12") {
+      Seq(SparkProcessBuilder.SPARK3_HOME_REGEX_SCALA_212)
+    } else {
+      Seq(
+        SparkProcessBuilder.SPARK3_HOME_REGEX_SCALA_213,
+        SparkProcessBuilder.SPARK4_HOME_REGEX_SCALA_213)
+    }
+    def downloadedHome(root: String): Option[String] = {
+      val directory = new File(root, "externals/kyuubi-download/target")
+      Option(directory.listFiles((file: File) =>
+        file.isDirectory && patterns.exists(_.findFirstMatchIn(file.getName).isDefined)))
+        .flatMap(_.headOption).map(_.getAbsolutePath)
+    }
+    def sparkHome: Option[String] = conf.getEnvs.get("SPARK_HOME").filter(_.trim.nonEmpty)
+      .orElse(conf.getEnvs.get("KYUUBI_HOME").flatMap(downloadedHome))
+      .orElse(JavaUtils.getCodeSourceLocation(classOf[SparkProcessBuilder])
+        .split("kyuubi-server").iterator.flatMap(downloadedHome).toSeq.headOption)
     conf.getEnvs.get("SPARK_CONF_DIR").filter(_.trim.nonEmpty)
-      .orElse(conf.getEnvs.get("SPARK_HOME").filter(_.trim.nonEmpty)
-        .map(_ + File.separator + "conf"))
+      .orElse(sparkHome.map(_ + File.separator + "conf"))
       .map(dir => new File(dir, "spark-defaults.conf"))
       .filter(_.isFile)
       .map { file =>
@@ -210,6 +268,7 @@ class EngineProfileService(
     requireUnusedName(name, principal.user, None)
     val rawConfig = validatedConfig(request)
     val timeouts = EngineProfileTimeoutPolicy.create(request)
+    val acceleration = accelerationPolicy.create(request)
     val now = System.currentTimeMillis()
     val profile = EngineProfile(
       profileId = UUID.randomUUID().toString,
@@ -220,7 +279,10 @@ class EngineProfileService(
       notebookRuntimeIdleTimeout = timeouts.notebookRuntimeIdleTimeout,
       engineIdleTimeout = timeouts.engineIdleTimeout,
       createdAt = now,
-      updatedAt = now)
+      updatedAt = now,
+      acceleration = acceleration.acceleration,
+      nativeMemoryPerExecutor = acceleration.nativeMemoryPerExecutor)
+    accelerationPolicy.validateWrite(profile, None, resourceSettings(profile))
     val withSubdomain = profile.copy(subdomain = subdomainFor(profile.profileId))
     persist(withSubdomain)
   }
@@ -241,13 +303,17 @@ class EngineProfileService(
         .map(_ => validatedConfig(request))
         .getOrElse(existing.sparkConfig)
       val timeouts = EngineProfileTimeoutPolicy.update(existing, request)
+      val acceleration = accelerationPolicy.update(existing, request)
       val profile = existing.copy(
         name = name,
         sparkConfig = rawConfig,
         notebookRuntimeIdleTimeout = timeouts.notebookRuntimeIdleTimeout,
         engineIdleTimeout = timeouts.engineIdleTimeout,
         version = existing.version + 1L,
-        updatedAt = System.currentTimeMillis())
+        updatedAt = System.currentTimeMillis(),
+        acceleration = acceleration.acceleration,
+        nativeMemoryPerExecutor = acceleration.nativeMemoryPerExecutor)
+      accelerationPolicy.validateWrite(profile, Some(existing), resourceSettings(profile))
       persist(profile)
     }
 
@@ -355,7 +421,9 @@ class EngineProfileService(
       engineIdleTimeout = profile.engineIdleTimeout,
       pythonEnvironmentRevisionId = profile.pythonEnvironmentRevisionId,
       capturedAt = System.currentTimeMillis(),
-      profileVersion = profile.version)
+      profileVersion = profile.version,
+      acceleration = profile.acceleration,
+      nativeMemoryPerExecutor = profile.nativeMemoryPerExecutor)
   }
 
   private def persist(profile: EngineProfile): EngineProfile = {
@@ -515,7 +583,7 @@ private[engineprofile] object EngineProfilePolicy {
     "spark.dynamicAllocation.initialExecutors",
     "spark.dynamicAllocation.maxExecutors")
   private val DynamicAllocationKey = "spark.dynamicAllocation.enabled"
-  private val AllowedKeys = MemoryKeys ++ PositiveIntegerKeys + DynamicAllocationKey
+  private[engineprofile] val AllowedKeys = MemoryKeys ++ PositiveIntegerKeys + DynamicAllocationKey
   private val MemoryPattern = "^[0-9]+(g|m|k|t|p|gb|mb|kb|tb|pb)$".r
 
   def validate(config: Map[String, String]): Unit = {

@@ -99,6 +99,15 @@ class ProfileAwareSessionCoordinatorSuite extends ComputeTestBase {
     val (coordinator, backend, _) = fixture()
     Seq(
       "spark.executor.memory",
+      "spark.memory.offHeap.enabled",
+      "spark.memory.offHeap.size",
+      "spark.plugins",
+      "spark.gluten.enabled",
+      "spark.driver.memoryOverhead",
+      "spark.kubernetes.executor.container.image",
+      "spark.sql.extensions",
+      "set:hiveconf:spark.sql.extensions",
+      "spark.sql.columnar.backend.velox.enabled",
       "kyuubi.engine.share.level",
       "set:hiveconf:spark.driver.memory",
       "set:system:kyuubi.engine.share.level.subdomain",

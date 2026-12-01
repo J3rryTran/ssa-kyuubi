@@ -311,7 +311,7 @@ kyuubi.notebook.kyuubi.login.timeout          PT20S
 # Conf gắn vào mọi session PySpark — BẮT BUỘC, xem Task 0.3
 kyuubi.engine.spark.output.mode               NOTEBOOK
 kyuubi.engine.type                            SPARK_SQL
-spark.kubernetes.container.image              <registry>/spark-py311:<tag>
+spark.kubernetes.container.image              <registry>/spark-py310:<tag>
 
 # HTTP
 kyuubi.frontend.rest.bind.port                10099
@@ -322,7 +322,7 @@ kyuubi.notebook.store.class    org.apache.kyuubi.notebook.store.JDBCNotebookStor
 kyuubi.metadata.store.jdbc.url                jdbc:postgresql://<host>:5432/kyuubi
 ```
 
-Ghi chú bắt buộc trong file: image PySpark là `docker/python-for-notebook/Dockerfile.spark-py311`
+Ghi chú bắt buộc trong file: image PySpark là `docker/python-for-notebook/Dockerfile.spark-py310`
 đã có sẵn — package Python của notebook đến từ image **đó**, không phải image notebook BE
 (xem `limits = Map("packagesSource" -> "spark-image")` trong `PySparkRuntimeAdapter`).
 

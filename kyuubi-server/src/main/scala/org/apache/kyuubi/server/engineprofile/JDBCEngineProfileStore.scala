@@ -33,6 +33,7 @@ import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.ha.HighAvailabilityConf.{HA_ADDRESSES, HA_NAMESPACE}
 import org.apache.kyuubi.ha.client.zookeeper.ZookeeperClientProvider
 import org.apache.kyuubi.server.compute.ComputeConf._
+import org.apache.kyuubi.server.compute.ComputeException
 import org.apache.kyuubi.server.metadata.jdbc.DatabaseType
 import org.apache.kyuubi.server.metadata.jdbc.DatabaseType._
 import org.apache.kyuubi.server.metadata.jdbc.JDBCMetadataStoreConf._
@@ -73,6 +74,7 @@ class JDBCEngineProfileStore(conf: KyuubiConf) extends EngineProfileStore {
   private val client = ZookeeperClientProvider.buildZookeeperClient(conf)
   private val timeout = conf.get(ENGINE_PROFILE_STORE_ZK_LOCK_TIMEOUT)
   private val locks = new EngineProfileOwnerLock(client, conf.get(HA_NAMESPACE), timeout)
+  @volatile private var accelerationColumnsAvailable = false
 
   override def initialize(): Unit = {
     if (conf.get(HA_ADDRESSES).trim.isEmpty) {
@@ -93,6 +95,8 @@ class JDBCEngineProfileStore(conf: KyuubiConf) extends EngineProfileStore {
           | notebook_runtime_idle_timeout VARCHAR(32),
           | engine_idle_timeout VARCHAR(32),
           | python_environment_revision_id VARCHAR(64),
+          | acceleration VARCHAR(32) NOT NULL DEFAULT 'NONE',
+          | native_memory_per_executor VARCHAR(32),
           | revision BIGINT NOT NULL,
           | created_at BIGINT NOT NULL,
           | updated_at BIGINT NOT NULL,
@@ -101,7 +105,9 @@ class JDBCEngineProfileStore(conf: KyuubiConf) extends EngineProfileStore {
         Seq(
           "notebook_runtime_idle_timeout" -> "VARCHAR(32)",
           "engine_idle_timeout" -> "VARCHAR(32)",
-          "python_environment_revision_id" -> "VARCHAR(64)").foreach { case (column, definition) =>
+          "python_environment_revision_id" -> "VARCHAR(64)",
+          "acceleration" -> "VARCHAR(32) NOT NULL DEFAULT 'NONE'",
+          "native_memory_per_executor" -> "VARCHAR(32)").foreach { case (column, definition) =>
           if (!hasColumn(connection, column)) {
             try {
               val ddl = s"ALTER TABLE notebook_engine_profile_v2 ADD COLUMN $column $definition"
@@ -113,6 +119,16 @@ class JDBCEngineProfileStore(conf: KyuubiConf) extends EngineProfileStore {
         }
       }
     }
+    JdbcUtils.withConnection { connection =>
+      val modeColumn = hasColumn(connection, "acceleration")
+      val memoryColumn = hasColumn(connection, "native_memory_per_executor")
+      if (modeColumn != memoryColumn) {
+        throw new KyuubiException(
+          "Incomplete Engine Profile migration: " +
+            "add both acceleration and native_memory_per_executor")
+      }
+      accelerationColumnsAvailable = modeColumn && memoryColumn
+    }
     healthCheck()
   }
 
@@ -122,6 +138,11 @@ class JDBCEngineProfileStore(conf: KyuubiConf) extends EngineProfileStore {
         | updated_at, notebook_runtime_idle_timeout, engine_idle_timeout,
         | python_environment_revision_id FROM notebook_engine_profile_v2 WHERE 1 = 0"""
         .stripMargin)()(_ => ())
+    if (accelerationColumnsAvailable) {
+      JdbcUtils.executeQuery(
+        """SELECT acceleration, native_memory_per_executor
+          | FROM notebook_engine_profile_v2 WHERE 1 = 0""".stripMargin)()(_ => ())
+    }
     if (!client.getZookeeperClient.isConnected) {
       throw new KyuubiException("ZooKeeper is disconnected for the JDBC Engine Profile store")
     }
@@ -161,12 +182,18 @@ class JDBCEngineProfileStore(conf: KyuubiConf) extends EngineProfileStore {
       _.setString(1, profileId))(readProfile).headOption
 
   override def create(profile: EngineProfile): EngineProfile = withOwnerLock(profile.owner) {
+    requireAccelerationColumns(profile)
     val stored = profile.copy(version = 1L)
+    val extraColumns = if (accelerationColumnsAvailable) {
+      ", acceleration, native_memory_per_executor"
+    } else ""
+    val extraValues = if (accelerationColumnsAvailable) ", ?, ?" else ""
     JdbcUtils.executeUpdate(
-      """INSERT INTO notebook_engine_profile_v2(
-        | profile_id, owner, name, subdomain, spark_config, notebook_runtime_idle_timeout,
-        | engine_idle_timeout, python_environment_revision_id, revision, created_at, updated_at)
-        | VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""".stripMargin) { statement =>
+      s"""INSERT INTO notebook_engine_profile_v2(
+         | profile_id, owner, name, subdomain, spark_config, notebook_runtime_idle_timeout,
+         | engine_idle_timeout, python_environment_revision_id, revision, created_at, updated_at
+         | $extraColumns)
+         | VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?$extraValues)""".stripMargin) { statement =>
       statement.setString(1, stored.profileId)
       statement.setString(2, stored.owner)
       statement.setString(3, stored.name)
@@ -176,31 +203,38 @@ class JDBCEngineProfileStore(conf: KyuubiConf) extends EngineProfileStore {
       statement.setLong(9, stored.version)
       statement.setLong(10, stored.createdAt)
       statement.setLong(11, stored.updatedAt)
+      acceleration(statement, 12, stored)
     }
     stored
   }
 
   override def update(profile: EngineProfile, expectedVersion: Long): Option[EngineProfile] =
     withOwnerLock(profile.owner) {
+      requireAccelerationColumns(profile)
       val stored = profile.copy(version = Math.addExact(expectedVersion, 1L))
+      val extraSet = if (accelerationColumnsAvailable) {
+        ", acceleration = ?, native_memory_per_executor = ?"
+      } else ""
       val changed = if (getOwned(profile.profileId, profile.owner).isEmpty) {
         0
       } else JdbcUtils.executeUpdate(
-        """UPDATE notebook_engine_profile_v2 SET name = ?, spark_config = ?,
-          | notebook_runtime_idle_timeout = ?, engine_idle_timeout = ?,
-          | python_environment_revision_id = ?, revision = ?, updated_at = ?
-          | WHERE profile_id = ? AND owner = ? AND revision = ? AND subdomain = ?
-          | AND created_at = ?""".stripMargin) { statement =>
+        s"""UPDATE notebook_engine_profile_v2 SET name = ?, spark_config = ?,
+           | notebook_runtime_idle_timeout = ?, engine_idle_timeout = ?,
+           | python_environment_revision_id = ?, revision = ?, updated_at = ?$extraSet
+           | WHERE profile_id = ? AND owner = ? AND revision = ? AND subdomain = ?
+           | AND created_at = ?""".stripMargin) { statement =>
         statement.setString(1, stored.name)
         statement.setString(2, mapper.writeValueAsString(stored.sparkConfig))
         timeouts(statement, 3, stored)
         statement.setLong(6, stored.version)
         statement.setLong(7, stored.updatedAt)
-        statement.setString(8, stored.profileId)
-        statement.setString(9, stored.owner)
-        statement.setLong(10, expectedVersion)
-        statement.setString(11, stored.subdomain)
-        statement.setLong(12, stored.createdAt)
+        acceleration(statement, 8, stored)
+        val offset = if (accelerationColumnsAvailable) 2 else 0
+        statement.setString(8 + offset, stored.profileId)
+        statement.setString(9 + offset, stored.owner)
+        statement.setLong(10 + offset, expectedVersion)
+        statement.setString(11 + offset, stored.subdomain)
+        statement.setLong(12 + offset, stored.createdAt)
       }
       if (changed == 1) Some(stored) else None
     }
@@ -222,7 +256,43 @@ class JDBCEngineProfileStore(conf: KyuubiConf) extends EngineProfileStore {
     statement.setString(start + 2, profile.pythonEnvironmentRevisionId.orNull)
   }
 
+  private def requireAccelerationColumns(profile: EngineProfile): Unit = {
+    if (!accelerationColumnsAvailable &&
+      (profile.acceleration != EngineProfileAcceleration.NONE ||
+        profile.nativeMemoryPerExecutor.nonEmpty)) {
+      throw ComputeException.unsupported(
+        "Upgrade Engine Profile schema before storing acceleration; " +
+          "enable schema-init or use DBA DDL")
+    }
+  }
+
+  private def acceleration(
+      statement: PreparedStatement,
+      start: Int,
+      profile: EngineProfile): Unit = {
+    if (accelerationColumnsAvailable) {
+      statement.setString(start, profile.acceleration)
+      statement.setString(start + 1, profile.nativeMemoryPerExecutor.orNull)
+    }
+  }
+
   private def readProfile(row: ResultSet): EngineProfile = {
+    if (!accelerationColumnsAvailable) {
+      // A DBA/another replica may migrate the table after this client initialized. An old
+      // schema capability must never make an ON row appear to be an ordinary Spark Profile.
+      val metadata = row.getMetaData
+      val columns = (1 to metadata.getColumnCount).map { index =>
+        metadata.getColumnLabel(index).toLowerCase(java.util.Locale.ROOT)
+      }.toSet
+      val nativeMode = columns.contains("acceleration") &&
+        Option(row.getString("acceleration")).exists(_ != EngineProfileAcceleration.NONE)
+      val nativeMemory = columns.contains("native_memory_per_executor") &&
+        row.getString("native_memory_per_executor") != null
+      if (nativeMode || nativeMemory) {
+        throw new KyuubiException(
+          "Engine Profile schema changed; restart Gateway before using native Profiles")
+      }
+    }
     val config = mapper.readValue(
       row.getString("spark_config"),
       classOf[java.util.Map[String, String]]).asScala.toMap
@@ -237,7 +307,13 @@ class JDBCEngineProfileStore(conf: KyuubiConf) extends EngineProfileStore {
       createdAt = row.getLong("created_at"),
       updatedAt = row.getLong("updated_at"),
       pythonEnvironmentRevisionId = Option(row.getString("python_environment_revision_id")),
-      version = row.getLong("revision"))
+      version = row.getLong("revision"),
+      acceleration = if (accelerationColumnsAvailable) {
+        Option(row.getString("acceleration")).getOrElse(EngineProfileAcceleration.NONE)
+      } else EngineProfileAcceleration.NONE,
+      nativeMemoryPerExecutor = if (accelerationColumnsAvailable) {
+        Option(row.getString("native_memory_per_executor"))
+      } else None)
   }
 
   override def close(): Unit = {

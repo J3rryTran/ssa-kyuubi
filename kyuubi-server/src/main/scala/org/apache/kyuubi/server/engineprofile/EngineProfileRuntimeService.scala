@@ -65,17 +65,18 @@ class EngineProfileRuntimeService(
             profileId,
             state,
             if (state == RUNNING) 1 else 0,
+            errorSummary = allocation.launchError.map(_ => launchFailureSummary(allocation)),
             allocationId = Some(allocation.id))
         case None =>
           // Guard legacy/untracked engines too, but never infer absence from a discovery error.
           val count = discoveryCount(snapshot)
           val failed = allocations.latestInteractive(principal, profileId)
-            .filter(_.state == ComputeAllocationState.RELEASED).flatMap(_.launchError)
+            .filter(a => a.state == ComputeAllocationState.RELEASED && a.launchError.nonEmpty)
           EngineProfileEngineStatusView(
             profileId,
             if (count > 0) RUNNING else if (failed.nonEmpty) FAILED else STOPPED,
             count,
-            failed.map(_ => "The last engine launch failed; inspect server logs"))
+            failed.map(launchFailureSummary))
       }
     } catch {
       case error: ComputeException => throw error
@@ -119,6 +120,12 @@ class EngineProfileRuntimeService(
       }
     }
     status(principal, profileId)
+  }
+
+  private def launchFailureSummary(allocation: ComputeAllocation): String = {
+    if (allocation.launchSnapshot.acceleration == EngineProfileAcceleration.GLUTEN_VELOX) {
+      "The Gluten/Velox engine launch failed; no vanilla fallback; inspect server logs"
+    } else "The last engine launch failed; inspect server logs"
   }
 
   /** Stop is scoped to one allocation; replaying an old command cannot stop its replacement. */

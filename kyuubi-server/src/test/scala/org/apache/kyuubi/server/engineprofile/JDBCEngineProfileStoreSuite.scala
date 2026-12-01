@@ -224,6 +224,8 @@ class JDBCEngineProfileStoreSuite extends ComputeTestBase {
       assert(existing.notebookRuntimeIdleTimeout.isEmpty)
       assert(existing.engineIdleTimeout.isEmpty)
       assert(existing.pythonEnvironmentRevisionId.isEmpty)
+      assert(existing.acceleration === EngineProfileAcceleration.NONE)
+      assert(existing.nativeMemoryPerExecutor.isEmpty)
       val updated = store.update(
         existing.copy(
           notebookRuntimeIdleTimeout = Some("PT10M"),
@@ -254,5 +256,85 @@ class JDBCEngineProfileStoreSuite extends ComputeTestBase {
           }
       }
     } finally store.close()
+  }
+
+  test("native fields survive JDBC reopen, stale CAS and transition back to NONE") {
+    val first = createProfile("native-roundtrip")
+    val store = peer()
+    try {
+      val native = store.update(
+        first.copy(
+          acceleration = EngineProfileAcceleration.GLUTEN_VELOX,
+          nativeMemoryPerExecutor = Some("2g")),
+        first.version).get
+      val reopened = peer()
+      try assert(reopened.getById(first.profileId).contains(native))
+      finally reopened.close()
+      assert(store.update(first, first.version).isEmpty)
+      val off = store.update(
+        native.copy(acceleration = EngineProfileAcceleration.NONE, nativeMemoryPerExecutor = None),
+        native.version).get
+      assert(store.getById(first.profileId).contains(off))
+    } finally store.close()
+  }
+
+  test("legacy schema with init disabled supports OFF CRUD without silently dropping ON") {
+    val database = java.nio.file.Files.createTempDirectory("profile-native-no-init")
+      .resolve("test.db")
+    val settings = conf.clone.set(METADATA_STORE_JDBC_URL, s"jdbc:sqlite:$database")
+      .set(COMPUTE_SCHEMA_INIT, false)
+    JdbcUtils.withCloseable(DriverManager.getConnection(settings.get(METADATA_STORE_JDBC_URL))) {
+      connection =>
+        JdbcUtils.withCloseable(connection.createStatement())(_.execute(
+          """CREATE TABLE notebook_engine_profile_v2(
+            |profile_id VARCHAR(64) PRIMARY KEY, owner VARCHAR(255), name VARCHAR(128),
+            |subdomain VARCHAR(128), spark_config TEXT, revision BIGINT,
+            |created_at BIGINT, updated_at BIGINT, notebook_runtime_idle_timeout VARCHAR(32),
+            |engine_idle_timeout VARCHAR(32), python_environment_revision_id VARCHAR(64))"""
+            .stripMargin))
+    }
+    val store = new JDBCEngineProfileStore(settings)
+    try {
+      store.initialize()
+      store.healthCheck()
+      val base =
+        EngineProfile("legacy", "legacy", "ep-legacy", "alice", Map.empty, None, None, 1L, 1L)
+      val created = store.create(base)
+      assert(created.acceleration === EngineProfileAcceleration.NONE)
+      assert(store.getById(created.profileId).contains(created))
+      val updated = store.update(created.copy(name = "renamed"), created.version).get
+      assert(store.getById(updated.profileId).contains(updated))
+      interceptCompute(org.apache.kyuubi.server.compute.ComputeErrorCode.UNSUPPORTED_CAPABILITY) {
+        store.update(
+          updated.copy(
+            acceleration = EngineProfileAcceleration.GLUTEN_VELOX,
+            nativeMemoryPerExecutor = Some("1g")),
+          updated.version)
+      }
+      assert(store.delete(updated.profileId, updated.owner, updated.version))
+      val retained = store.create(base.copy(profileId = "after-migration"))
+      val migrating = new JDBCEngineProfileStore(settings.clone.set(COMPUTE_SCHEMA_INIT, true))
+      try {
+        migrating.initialize()
+        migrating.update(
+          retained.copy(
+            acceleration = EngineProfileAcceleration.GLUTEN_VELOX,
+            nativeMemoryPerExecutor = Some("1g")),
+          retained.version).get
+        val staleSchema = intercept[KyuubiException] {
+          store.getById(retained.profileId)
+        }
+        assert(staleSchema.getMessage.contains("restart Gateway"))
+      } finally migrating.close()
+    } finally store.close()
+    // Enabling initialization upgrades in place; another initialization is idempotent.
+    settings.set(COMPUTE_SCHEMA_INIT, true)
+    Seq(1, 2).foreach { _ =>
+      val migrated = new JDBCEngineProfileStore(settings)
+      try {
+        migrated.initialize()
+        migrated.healthCheck()
+      } finally migrated.close()
+    }
   }
 }

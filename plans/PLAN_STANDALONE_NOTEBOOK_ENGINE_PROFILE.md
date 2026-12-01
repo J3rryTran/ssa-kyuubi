@@ -64,7 +64,7 @@ Chưa chạy build/test OIDC mới; diff và tests có sẵn không đồng ngh�
 | Spark graceful force-exit | Flag/predicate/shutdown trong Spark engine đã có | Giữ và test regression, không triển khai lại idle shutdown fix |
 | OIDC/proxy/Thrift HTTP aliases, least-privilege Spark defaults | Đã có các thay đổi riêng, một số không có trong `dev_khoa_vdt` | Base đích là authority; cấm overwrite các file core/auth bằng bản nguồn |
 | S3 Helm integration | Có `envFrom`/extra volumes, chưa có `hadoopConf.coreSite` và template Hadoop riêng | Reuse knobs hiện có, thêm mount/env/checksum có điều kiện; không copy nguyên chart nguồn |
-| Docker/runtime versions | Spark builder mặc định Python 3.11; server Dockerfile mặc định base Java 8 | P0 chốt Java 17 và Python contract; port version delta nếu giữ yêu cầu Python 3.10 |
+| Docker/runtime versions | Lúc khảo sát: Spark builder mặc định Python 3.11; ngày 2026-11-19 đã chuyển builder/Dockerfile sang Python 3.10. Server Dockerfile mặc định base Java 8 | Giữ Python 3.10 theo contract; deployment này dùng Java 17, không suy phiên bản runtime từ default server Dockerfile |
 
 **Ý nghĩa:** việc tách Notebook đã hoàn thành về mặt loại bỏ source product; Engine Profile
 không còn service/store/API để bật bằng ba dòng Helm cũ. ComputeManager và routing phải được
@@ -560,8 +560,10 @@ Các file `engineprofile/*`, `compute/*` đang import từ `org.apache.kyuubi.se
   phân biệt **mount PVC đã tạo** với Spark tự quản lý PVC. Chỉ cấp builder/PVC RBAC khi bật
   builder capability, không mở quyền jobs/PVC rộng để interactive PoC chạy được.
 - `bin/build-spark-image.sh` của đích có xử lý local Hadoop home/native-dir và tạo build
-  context còn thiếu ở nguồn. Nếu đổi Python 3.11 → 3.10 theo contract đã chốt, chỉ port version,
-  Dockerfile name/tag và dependency tương ứng; không đánh mất các sửa lỗi build context.
+  context còn thiếu ở nguồn. Đã chuyển về Python 3.10 ngày 2026-11-19, dùng
+  `Dockerfile.spark-py310` và tag `3.5.5-py310-bookworm-r1`, giữ các sửa lỗi build context.
+  Script và Dockerfile cùng chọn base Python 3.10 Bookworm pin digest, có build guard Debian 12/Python/pip. Cài scientific
+  packages vẫn đang tắt, không coi dependency pins lịch sử là đã kiểm chứng cho Python 3.10.
 - Pin JDK 17 cho build/runtime được dùng trong deployment này; không tưởng Dockerfile server
   hiện mặc định Java 17 (nó đang mặc định Java 8). Java class version tối đa 61; không reuse
   target/classes/JAR từ build JDK 21. Không sửa `SignalRegister` để né toolchain mismatch.

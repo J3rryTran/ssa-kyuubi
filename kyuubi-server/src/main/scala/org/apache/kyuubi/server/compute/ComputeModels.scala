@@ -17,6 +17,8 @@
 
 package org.apache.kyuubi.server.compute
 
+import org.apache.kyuubi.server.engineprofile.{EngineProfileAcceleration, EngineProfileLaunchResolver, EngineProfileResourceEstimate}
+
 object ComputeMode extends Enumeration {
   type ComputeMode = Value
   val INTERACTIVE, JOB = Value
@@ -69,7 +71,13 @@ case class ComputeLaunchSnapshot(
     engineIdleTimeout: Option[String],
     pythonEnvironmentRevisionId: Option[String],
     runtimeImageReference: Option[String],
-    pythonEnvironmentConfig: Map[String, String] = Map.empty)
+    pythonEnvironmentConfig: Map[String, String] = Map.empty,
+    acceleration: String = EngineProfileAcceleration.NONE,
+    nativeMemoryPerExecutor: Option[String] = None,
+    presetVersion: Option[String] = None,
+    runtimeId: Option[String] = None,
+    executorImageReference: Option[String] = None,
+    resourceEstimate: Option[EngineProfileResourceEstimate] = None)
 
 /** Fencing token held by the replica that successfully claimed an allocation. */
 case class ComputeControllerClaim(controllerId: String, generation: Long)
@@ -228,6 +236,7 @@ object ComputeAllocation {
     require(
       allocation.launchSnapshot.profileVersion > 0,
       "launch snapshot profile version must be positive")
+    EngineProfileLaunchResolver.validateFrozen(allocation.launchSnapshot)
     require(allocation.controllerId.isEmpty, "a new allocation must not have a controller")
     require(allocation.claimExpiresAt.isEmpty, "a new allocation must not have a claim expiry")
     require(allocation.heartbeatAt.isEmpty, "a new allocation must not have a heartbeat")

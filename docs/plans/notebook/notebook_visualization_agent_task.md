@@ -253,7 +253,7 @@ Mọi representation trả cho UI phải đã qua validation/sanitization, khôn
 
 ### D. Dependencies và runtime image
 
-Kiểm tra `docker/python-for-notebook/python-requirements.txt`, `Dockerfile.spark-py311` và `docs/spark-image-python.md`. Source requirements hiện nhắc Matplotlib, Seaborn, Plotly, Plotnine, hvPlot, Altair và Jupyter; điều đó không chứng minh image đang chạy đã có đủ dependency hoặc rich display đã hoạt động.
+Kiểm tra `docker/python-for-notebook/python-requirements.txt`, `Dockerfile.spark-py310` và `docs/spark-image-python.md`. Source requirements hiện nhắc Matplotlib, Seaborn, Plotly, Plotnine, hvPlot, Altair và Jupyter; điều đó không chứng minh image đang chạy đã có đủ dependency hoặc rich display đã hoạt động. Python contract hiện là 3.10; block cài requirements vẫn tắt và chưa được chứng nhận tương thích.
 
 - Xác minh IPython, Pillow và formatter cần dùng trong đúng Python của Spark driver. Không dựa vào Python trên WSL host để kết luận package trong engine đã có.
 - Plotly static export dùng Kaleido; dòng Kaleido 1.x cần Chrome/Chromium bên ngoài. Pin/check phiên bản và đóng gói dependency phù hợp nếu bật test/export này; không tự download browser lúc user chạy cell. Xem [Plotly static image export](https://plotly.com/python/static-image-export/).

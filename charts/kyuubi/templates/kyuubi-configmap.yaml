@@ -55,7 +55,7 @@ data:
     {{- if $managedCompute.enabled }}
     ## Managed workload helper; emitted last without replacing Profile store defaults.
     kyuubi.compute.managed.enabled=true
-    kyuubi.compute.ha.required=true
+    kyuubi.compute.managed.ha.required=true
     kyuubi.compute.binding.trusted.runner.users={{ join "," (required "managedCompute requires trustedRunnerUsers" $managedCompute.trustedRunnerUsers) }}
     kyuubi.compute.job.timeout={{ $managedCompute.jobTimeout | default "PT1H" }}
     kyuubi.compute.job.heartbeat.timeout={{ $managedCompute.jobHeartbeatTimeout | default "PT2M" }}

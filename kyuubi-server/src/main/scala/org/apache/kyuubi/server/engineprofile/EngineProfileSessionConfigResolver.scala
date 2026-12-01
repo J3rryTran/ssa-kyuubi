@@ -213,7 +213,8 @@ object EngineProfileSessionConfigResolver {
           canonical == "kyuubi.operation.idle.timeout" ||
           canonical.startsWith("set:env:") ||
           canonical.startsWith("env:") ||
-          (canonical.startsWith("spark.") && !canonical.startsWith("spark.sql."))
+          (canonical.startsWith("spark.") && !canonical.startsWith("spark.sql.")) ||
+          EngineProfileLaunchResolver.isStaticSqlKey(canonical)
       if (reserved && !allowedControl &&
         !Set(ProfileIdKey, ExpectedTokenKey).contains(key)) {
         throw ComputeException.invalid(s"Engine Profile sessions cannot override '$key'")

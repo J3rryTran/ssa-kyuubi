@@ -309,4 +309,105 @@ class EngineProfilesResourceSuite extends ComputeTestBase {
     assert(stopping.statusCode() === 409, stopping.body())
     assert(json(stopping).path("code").asText() === "COMPUTE_ACTIVE")
   }
+
+  test("acceleration defaults remain OFF and native capability needs no deployment approval") {
+    val defaults = json(call("GET", "/default/config"))
+    assert(defaults.path("acceleration").asText() === "NONE")
+    assert(defaults.path("nativeMemoryPerExecutor").isNull)
+    val capabilities = defaults.path("accelerationCapabilities")
+    assert(capabilities.path("supportedModes").size() === 2)
+    assert(capabilities.path("supportedModes").get(0).asText() === "NONE")
+    assert(capabilities.path("supportedModes").get(1).asText() === "GLUTEN_VELOX")
+    assert(capabilities.path("nativeMemoryOptions").size() > 0)
+    assert(capabilities.path("nativeMemoryCustomizable").asBoolean())
+    assert(capabilities.path("unavailableReason").isNull)
+    val created = call("POST", body = """{"name":"old-client"}""")
+    assert(created.statusCode() === 201, created.body())
+    assert(json(created).path("acceleration").asText() === "NONE")
+    assert(json(created).path("nativeMemoryPerExecutor").isNull)
+    assert(!json(created).path("resourceEstimate").path("complete").asBoolean())
+    val native = call(
+      "POST",
+      body = """{
+      "name":"native-api","acceleration":"GLUTEN_VELOX",
+      "sparkConfig":{"spark.driver.memory":"1g","spark.executor.memory":"2g",
+      "spark.executor.instances":"1"}
+    }""")
+    assert(native.statusCode() === 201, native.body())
+    assert(json(native).path("acceleration").asText() === "GLUTEN_VELOX")
+    assert(json(native).path("available").asBoolean())
+    assert(json(native).path("resourceEstimate").path("complete").asBoolean())
+    assert(manager.computeStore.listOpenAllocationsForProfile(
+      json(native).path("profileId").asText()).isEmpty)
+    assert(json(call("GET")).size() === 2)
+  }
+
+  test("native input rejects explicit null, wrong types, unknown modes and raw launch overrides") {
+    Seq(
+      """{"name":"bad","acceleration":null}""",
+      """{"name":"bad","nativeMemoryPerExecutor":null}""",
+      """{"name":"bad","acceleration":true}""",
+      """{"name":"bad","acceleration":"VELOX"}""",
+      """{"name":"bad","acceleration":"GLUTEN_VELOX","nativeMemoryPerExecutor":1024}""",
+      """{"name":"bad","acceleration":"GLUTEN_VELOX","nativeMemoryPerExecutor":"0g"}""",
+      """{"name":"bad","nativeMemoryPerExecutor":"1g"}""",
+      """{"name":"bad","accelerationCapabilities":{}}""",
+      """{"name":"bad","resourceEstimate":{}}""").foreach { body =>
+      val result = call("POST", body = body)
+      assert(result.statusCode() === 400, result.body())
+      assert(json(result).path("code").asText() === "INVALID_REQUEST")
+    }
+    val profile = createProfile("raw-native")
+    val tag = call("GET", s"/${profile.profileId}").headers().firstValue("ETag").get()
+    Seq(
+      "spark.memory.offHeap.enabled",
+      "spark.memory.offHeap.size",
+      "spark.gluten.memory.isolation",
+      "spark.plugins",
+      "spark.executor.extraClassPath",
+      "spark.executor.memoryOverhead").foreach { key =>
+      val body = s"""{"sparkConfig":{"$key":"1g"}}"""
+      assert(call("PATCH", s"/${profile.profileId}", body, Some(tag)).statusCode() === 400)
+      val session = s"""{"configs":{"kyuubi.engine.profile.id":"${profile.profileId}",
+                       |"$key":"1g"}}""".stripMargin
+      assert(call("POST", body = session, sessionApi = true).statusCode() === 400)
+    }
+    assert(manager.computeStore.listOpenAllocationsForProfile(profile.profileId).isEmpty)
+  }
+
+  test("stored ON can be read and rolled back; old-client PATCH never silently clears it") {
+    val profile = createProfile("stored-native")
+    val store = new JDBCEngineProfileStore(conf)
+    store.initialize()
+    try {
+      val stored = store.update(
+        profile.copy(acceleration = "GLUTEN_VELOX", nativeMemoryPerExecutor = Some("2g")),
+        profile.version).get
+      val fetched = call("GET", s"/${profile.profileId}")
+      assert(json(fetched).path("acceleration").asText() === "GLUTEN_VELOX")
+      assert(json(fetched).path("available").asBoolean())
+      val tag = fetched.headers().firstValue("ETag").get()
+      currentUser = "bob"
+      assert(call("GET", s"/${profile.profileId}").statusCode() === 403)
+      currentUser = "alice"
+      val renamed =
+        call("PATCH", s"/${profile.profileId}", """{"name":"stored-native-renamed"}""", Some(tag))
+      assert(renamed.statusCode() === 200, renamed.body())
+      assert(json(renamed).path("nativeMemoryPerExecutor").asText() === "2g")
+      assert(call(
+        "PATCH",
+        s"/${profile.profileId}",
+        """{"acceleration":"NONE"}""",
+        Some(tag)).statusCode() === 412)
+      val off = call(
+        "PATCH",
+        s"/${profile.profileId}",
+        """{"acceleration":"NONE"}""",
+        Some(renamed.headers().firstValue("ETag").get()))
+      assert(off.statusCode() === 200, off.body())
+      assert(json(off).path("acceleration").asText() === "NONE")
+      assert(json(off).path("nativeMemoryPerExecutor").isNull)
+      assert(manager.engineProfiles.getOwned(stored.profileId, alice).version > stored.version)
+    } finally store.close()
+  }
 }

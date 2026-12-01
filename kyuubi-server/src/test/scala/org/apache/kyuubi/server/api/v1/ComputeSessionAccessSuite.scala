@@ -27,7 +27,7 @@ import org.apache.kyuubi.config.KyuubiReservedKeys.KYUUBI_SESSION_REAL_USER_KEY
 import org.apache.kyuubi.server.KyuubiRestFrontendService
 import org.apache.kyuubi.server.api.{ComputeExceptionMapper, ComputePreconditionException}
 import org.apache.kyuubi.server.compute.{ComputeErrorCode, ComputeException}
-import org.apache.kyuubi.server.engineprofile.{EngineProfile, EngineProfileToken}
+import org.apache.kyuubi.server.engineprofile.{EngineProfile, EngineProfileService, EngineProfileStore, EngineProfileToken}
 import org.apache.kyuubi.session.Session
 
 class ComputeSessionAccessSuite extends KyuubiFunSuite {
@@ -82,7 +82,8 @@ class ComputeSessionAccessSuite extends KyuubiFunSuite {
     1L)
 
   test("safe API projection excludes internal version, subdomain and non-resource settings") {
-    val projected = EngineProfileRequests.view(profile)
+    val service = new EngineProfileService(new KyuubiConf(false), mock[EngineProfileStore])
+    val projected = EngineProfileRequests.view(profile, service)
     assert(projected.sparkConfig === Map("spark.driver.memory" -> "2g"))
     assert(projected.profileToken === EngineProfileToken(profile))
     assert(EngineProfileToken(profile.copy(version = 2L)) != projected.profileToken)
