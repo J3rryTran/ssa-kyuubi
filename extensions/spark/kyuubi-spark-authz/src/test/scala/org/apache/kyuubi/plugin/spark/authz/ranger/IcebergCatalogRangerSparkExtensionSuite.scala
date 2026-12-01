@@ -92,6 +92,58 @@ class IcebergCatalogRangerSparkExtensionSuite extends RangerSparkExtensionSuite 
     spark.sessionState.conf.clear()
   }
 
+  test("Iceberg column-free reads cannot bypass Ranger with aggregate pushdown enabled") {
+    val table = s"$catalogV2.$namespace1.column_free_reads"
+    val pushdownKey = "spark.sql.iceberg.aggregate-push-down-enabled"
+    val original = spark.conf.getOption(pushdownKey)
+    try {
+      spark.conf.set(pushdownKey, "true")
+      withCleanTmpResources(Seq((table, "table"))) {
+        doAs(admin, sql(s"CREATE TABLE $table (id int, value string) USING iceberg"))
+
+        def denied(action: => Any): Unit = {
+          val error = intercept[AccessControlException] {
+            doAs(denyUser, action)
+          }
+          assert(error.getMessage.contains(s"Permission denied: user [$denyUser]"))
+          assert(error.getMessage.contains("column_free_reads"))
+        }
+
+        // An empty table still needs authorization, even though COUNT(*) returns zero.
+        checkAnswer(admin, s"SELECT count(*) FROM $table", Seq(Row(0L)))
+        denied(sql(s"SELECT count(*) FROM $table").collect())
+        doAs(admin, sql(s"INSERT INTO $table VALUES (1, 'a'), (2, 'b')"))
+
+        def checkReads(): Unit = {
+          Seq(
+            s"SELECT count(*) FROM $table",
+            s"SELECT count(1) FROM $table",
+            s"SELECT count(*) FROM (SELECT 1 FROM $table) t",
+            s"WITH t AS (SELECT 1 FROM $table) SELECT count(*) FROM t").foreach { query =>
+            denied(sql(query).collect())
+            checkAnswer(admin, query, Seq(Row(2L)))
+          }
+          denied(sql(s"SELECT 1 FROM $table").collect())
+          checkAnswer(admin, s"SELECT 1 FROM $table", Seq(Row(1), Row(1)))
+          denied(spark.table(table).selectExpr("count(*) AS n").collect())
+          denied(spark.table(table).count())
+          doAs(admin, assert(spark.table(table).count() === 2L))
+          checkAnswer(denyUser, "SELECT 1", Seq(Row(1)))
+        }
+
+        checkReads()
+        withSingleCallEnabled {
+          checkReads()
+        }
+      }
+    } finally {
+      original match {
+        case Some(value) => spark.conf.set(pushdownKey, value)
+        case None => spark.conf.unset(pushdownKey)
+      }
+    }
+  }
+
   test("[KYUUBI #3515] MERGE INTO") {
     withSingleCallEnabled {
       val mergeIntoSql =

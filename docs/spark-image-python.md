@@ -21,32 +21,47 @@ Notebook Python cells run **inside the Spark engine**, on the driver, through th
 already ships (`kyuubi.operation.language=PYTHON`). The Kyuubi server itself no longer contains a
 Python interpreter, so everything a notebook can import has to be present in the **Spark image**.
 
-That image is not built from this repository. This file is the contract its builder has to meet.
+This repository builds that image with `bin/build-spark-image.sh` and
+`docker/python-for-notebook/Dockerfile.spark-py310`. The runtime contract is Python **3.10**
+on both the driver and executors, with **Debian 12 (Bookworm)** as the base. The default output
+tag is `3.5.5-py310-bookworm-r1`.
 
 ## 1. Interpreter and libraries
 
-The current image has `/usr/bin/python3` = **Python 3.8** from apt, with no scientific stack.
-Either option below works; the second is preferred.
+The Dockerfile and build script select the same digest-pinned base:
 
-**Option A - keep 3.8.** The last releases that still support it must be pinned explicitly, or pip
-will resolve to versions that refuse to install:
-
-```bash
-pip3 install --no-cache-dir "pandas==2.0.3" "numpy==1.24.4" "pyarrow==16.1.0" "matplotlib==3.7.5"
+```text
+python:3.10-slim-bookworm@sha256:5be5aaecb962a41567bc8041f1e9e3432cb085b037fe057f9a562630b2e4b370
 ```
 
-**Option B - move to Python 3.10 or newer** (recommended) and drop the pins:
+On 2026-11-19 the public registry index and selected child/config content hashes were verified
+directly. The linux/amd64 child is
+`sha256:db6ee5170ebce0f4d165af242e8e77addc08bd9ffc37e8b1815752cf027aa4f8`, and its image config
+reports Python 3.10.22. The pinned index prevents future tag changes from silently changing the
+base. A digest pin does not automatically pick up security updates; refresh it deliberately and
+repeat verification when maintaining this image.
 
-```bash
-pip3 install --no-cache-dir pandas numpy pyarrow matplotlib
-```
+An early build check requires Debian `VERSION_ID=12`, `/usr/local/bin/python3.10` and working
+pip before installing OS dependencies. Direct Docker builds with a custom `PYTHON_IMAGE` must
+still satisfy this contract. Changing the Spark base does not change the host OS or the
+Gateway/Notebook base images. The Java stage remains unchanged.
 
-**`python3 -m pip` must work in the image.** The apt `python3` package does not always bring
-`python3-pip`, and without it the `%pip` magic can only report that pip is missing:
+This selects the distro for the Gluten/Velox PoC. The optional `--gluten`/`--gluten-jar` builder
+flags now package a pinned candidate in a private directory, without enabling the plugin.
+They do not certify the native loader or replace the deployed Spark image. Native dependencies
+and OFF/ON workloads still need testing. OS packages installed later by apt are not
+snapshot-pinned by the base digest.
 
-```dockerfile
-RUN apt-get update && apt-get install -y --no-install-recommends python3-pip
-```
+Python 3.10 reached upstream end-of-life in October 2026; compatibility with the existing
+deployment is not a claim of production security support. See the
+[Python lifecycle](https://devguide.python.org/versions/).
+
+The scientific-package installation block is currently **commented out** in the Dockerfile.
+Changing the interpreter does not install or certify the packages in `python-requirements.txt`.
+Some historical pins may require newer Python or may be unavailable on the configured index;
+audit their `Requires-Python` metadata and dependencies before enabling that block. A package
+version such as `matplotlib==3.11.1` is not the Python interpreter version and must not be
+mechanically changed to `3.10`.
 
 **Installing behind an internal mirror.** Pass the address at build time rather than writing it
 into the Dockerfile, so the same file works in every environment:
@@ -54,7 +69,7 @@ into the Dockerfile, so the same file works in every environment:
 ```dockerfile
 ARG PIP_INDEX_URL=
 ARG PIP_TRUSTED_HOST=
-RUN pip3 install --no-cache-dir \
+RUN /usr/local/bin/python3.10 -m pip install --no-cache-dir \
       ${PIP_INDEX_URL:+--index-url $PIP_INDEX_URL} \
       ${PIP_TRUSTED_HOST:+--trusted-host $PIP_TRUSTED_HOST} \
       pandas numpy pyarrow matplotlib
@@ -62,9 +77,6 @@ RUN pip3 install --no-cache-dir \
 
 Empty build args fall back to pip's defaults, which is what an environment that reaches the index
 directly wants.
-
-Option B is worth the rebuild: 3.8 is end-of-life, and every pin above is a version that will stop
-receiving fixes before the others do.
 
 `pyspark` itself must **not** be installed with pip. The engine puts `$SPARK_HOME/python` on the
 path, and a pip-installed `pyspark` of a different version silently shadows it.
@@ -75,15 +87,56 @@ Driver and executors run the same image, so setting these once keeps both sides 
 — a mismatch fails the job at the first UDF rather than at build time:
 
 ```dockerfile
-ENV PYSPARK_PYTHON=/usr/bin/python3
-ENV PYSPARK_DRIVER_PYTHON=/usr/bin/python3
+ENV PYSPARK_PYTHON=/usr/local/bin/python3.10
+ENV PYSPARK_DRIVER_PYTHON=/usr/local/bin/python3.10
 ENV MPLBACKEND=Agg
 ```
 
 `MPLBACKEND=Agg` matters because the driver has no display; without it matplotlib picks an
 interactive backend and the first plot call raises.
 
-## 3. Notes for whoever owns the Helm chart
+## 3. Build and verify
+
+Source checks and Task 1 offline tests (no Docker daemon, downloads or native loading):
+
+```bash
+bash -n bin/build-spark-image.sh
+grep -n 'PYTHON_IMAGE=' bin/build-spark-image.sh docker/python-for-notebook/Dockerfile.spark-py310
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover \
+  -s docker/python-for-notebook/tests -p 'test_gluten_packaging.py' -v
+```
+
+Build a new Spark image without replacing an existing tag:
+
+```bash
+export SPARK_TAG="3.5.5-py310-bookworm-$(date +%Y%m%d%H%M%S)"
+bash bin/build-spark-image.sh \
+  -r localhost -i kyuubi-spark-engine -t "$SPARK_TAG" \
+  -s /root/kyuubi-custom/spark/spark-3.5.5-bin-hadoop3 \
+  -d /root/kyuubi-custom/hadoop/3.3.4/lib/native
+
+docker run --rm --network none \
+  --entrypoint /bin/sh \
+  "localhost/kyuubi-spark-engine:$SPARK_TAG" \
+  -ec '. /etc/os-release; test "$ID" = "debian"; test "$VERSION_ID" = "12"; \
+       printf "%s\n" "$PRETTY_NAME"; \
+       /usr/local/bin/python3.10 -c "import sys; assert sys.version_info[:2] == (3, 10), sys.version; print(sys.version)"'
+```
+
+Use local Spark/Hadoop paths appropriate to your environment. This only builds/verifies the
+Spark image; import and update the configured Spark image reference explicitly when ready.
+Existing engines keep their old containers; new engines must be started to use the new image.
+No Kyuubi distribution, Gateway image or Notebook image rebuild is required solely for this
+interpreter change. Before rollout, also verify a real Python cell and a Python UDF on executors;
+the version command above is not an executor integration test.
+
+For the optional Gluten candidate, build/native/local/Kubernetes smoke commands are in the
+[Task 1 handoff](../plans/TASK1_ENGINE_PROFILE_GLUTEN_VELOX_HANDOFF.md). Without an explicit
+tag, `--gluten` selects `3.5.5-py310-bookworm-gluten1.6.0-r1`, separate from the plain default.
+Keep an existing vanilla image for comparison. This task does not change the image USER or
+WORKDIR and does not add UID 185; optional non-root testing uses `--user nobody --workdir /tmp`.
+
+## 4. Notes for whoever owns the Helm chart
 
 These are chart-side, deliberately not changed in this repository.
 
@@ -96,7 +149,7 @@ These are chart-side, deliberately not changed in this repository.
 - **Warn users about `.toPandas()`.** It pulls the whole result into the driver. Tell people to
   `.limit()` first, especially before plotting.
 
-## 4. What a notebook user can rely on
+## 5. What a notebook user can rely on
 
 Behaviour below follows from the engine's worker (`execute_python.py`), not from configuration:
 

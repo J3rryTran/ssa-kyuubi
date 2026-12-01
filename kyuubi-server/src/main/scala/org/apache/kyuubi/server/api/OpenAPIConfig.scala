@@ -27,5 +27,6 @@ class OpenAPIConfig extends ResourceConfig {
   register(classOf[KyuubiOpenApiResource])
   register(classOf[KyuubiScalaObjectMapper])
   register(classOf[RestExceptionMapper])
+  register(classOf[ComputeExceptionMapper])
   register(classOf[MultiPartFeature])
 }

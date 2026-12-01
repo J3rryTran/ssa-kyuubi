@@ -169,13 +169,15 @@ abstract class TFrontendService(name: String)
     val (realUser, sessionUser) = getRealUserAndSessionUser(req)
     val ipAddress = getIpAddress
     val configuration =
-      Map(KYUUBI_CLIENT_IP_KEY -> ipAddress, KYUUBI_SERVER_IP_KEY -> serverAddr.getHostAddress) ++
-        Option(req.getConfiguration).map(_.asScala.toMap).getOrElse(Map.empty[String, String]) ++
+      Option(req.getConfiguration).map(_.asScala.toMap).getOrElse(Map.empty[String, String]) ++
         Map(
+          KYUUBI_CLIENT_IP_KEY -> ipAddress,
+          KYUUBI_SERVER_IP_KEY -> serverAddr.getHostAddress,
           KYUUBI_SESSION_CONNECTION_URL_KEY -> connectionUrl,
           KYUUBI_SESSION_REAL_USER_KEY -> realUser)
-    val sessionHandle = be.openSession(
+    val sessionHandle = serverable.openFrontendSession(
       protocol,
+      realUser,
       sessionUser,
       req.getPassword,
       ipAddress,

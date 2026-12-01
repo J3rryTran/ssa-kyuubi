@@ -49,13 +49,19 @@ kyuubi.frontend.thrift.http.request.header.size 32768
 | `jwt.jwks.url` | No | auto-discovered | JWKS URL |
 | `jwt.username.claim` | No | `preferred_username` | Claim for session user |
 | `jwt.allowed.algorithms` | No | `RS256` | Allowed signature algorithms |
-| `jwt.expected.typ` | No | - (no check) | Required JOSE typ header. Keycloak access tokens use `JWT` by default; set `at+jwt` only if the IdP emits RFC 9068 tokens |
+| `jwt.expected.typ` | No | `JWT` or absent | Overrides Nimbus JOSE type checking. Unset, empty or whitespace retains the default; set `JWT` or `at+jwt` to require that exact type |
 | `jwt.allowed.azp` | No | - | Allowed authorized party (`azp`) client ID(s), comma-separated. Dùng để giới hạn token chỉ từ client được cấp phép khi chưa tách riêng audience. |
 | `jwt.clock.skew.seconds` | No | `30` | Clock skew tolerance |
 | `jwt.connect.timeout.ms` | No | `5000` | JWKS connect timeout |
 | `jwt.read.timeout.ms` | No | `5000` | JWKS read timeout |
 | `jwt.password.enabled` | No | `true` | Cho phép xác thực token qua password (Thrift binary và HTTP Basic). Đặt false sẽ chỉ còn Bearer |
 | `jwt.password.user.aliases` | No | `token` | Danh sách alias người dùng phân cách bằng dấu phẩy. Khi username là alias, user thật lấy từ token |
+
+An unset or empty `jwt.expected.typ` does **not** disable type checking: Nimbus accepts
+`typ=JWT` or an absent `typ`, and rejects `at+jwt` and other types. Set
+`kyuubi.authentication.jwt.expected.typ=at+jwt` for RFC 9068 tokens, or `JWT` to require that
+header explicitly. The generic `JWT` type alone does not distinguish access tokens from ID
+tokens; validate the issuer, Gateway-specific audience and applicable claims as well.
 
 ---
 

@@ -15,6 +15,10 @@
   limitations under the License.
 */}}
 
+{{- include "kyuubi.jdbcAuthentication.validate" . }}
+{{- $jdbc := .Values.jdbcAuthentication | default dict }}
+{{- $hadoop := .Values.hadoopConf | default dict }}
+{{- $hasHadoop := or $hadoop.coreSite $jdbc.enabled }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -39,6 +43,10 @@ spec:
         {{- include "kyuubi.selectorLabels" . | nindent 8 }}
       annotations:
         checksum/conf: {{ include (print $.Template.BasePath "/kyuubi-configmap.yaml") . | sha256sum }}
+        checksum/spark-conf: {{ include (print $.Template.BasePath "/kyuubi-spark-configmap.yaml") . | sha256sum }}
+        {{- if $hasHadoop }}
+        checksum/hadoop-conf: {{ include (print $.Template.BasePath "/kyuubi-hadoop-configmap.yaml") . | sha256sum }}
+        {{- end }}
     spec:
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
@@ -56,17 +64,33 @@ spec:
         - name: kyuubi-server
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- if $jdbc.enabled }}
+          command:
+            - /bin/bash
+            - {{ printf "%s/with-jdbc-auth.sh" .Values.kyuubiConfDir | quote }}
+          args:
+            - {{ .Values.kyuubiConfDir | quote }}
+            - /var/run/kyuubi-jdbc-auth/password
+            - "--"
+            {{- tpl (toYaml (.Values.command | default (list "/bin/bash" "/opt/kyuubi/bin/kyuubi"))) . | nindent 12 }}
+            {{- tpl (toYaml (.Values.args | default (list "run"))) . | nindent 12 }}
+          {{- else }}
           {{- with .Values.command }}
           command: {{- tpl (toYaml .) $ | nindent 12 }}
           {{- end }}
           {{- with .Values.args }}
           args: {{- tpl (toYaml .) $ | nindent 12 }}
           {{- end }}
+          {{- end }}
           env:
             - name: KYUUBI_CONF_DIR
               value: {{ .Values.kyuubiConfDir }}
             - name: SPARK_CONF_DIR
               value: {{ .Values.sparkConfDir }}
+            {{- if $hasHadoop }}
+            - name: HADOOP_CONF_DIR
+              value: {{ .Values.hadoopConfDir | quote }}
+            {{- end }}
             {{- with .Values.env }}
               {{- tpl (toYaml .) $ | nindent 12 }}
             {{- end }}
@@ -87,7 +111,7 @@ spec:
           {{- if .Values.livenessProbe.enabled }}
           livenessProbe:
             exec:
-              command: ["/bin/bash", "-c", "$KYUUBI_HOME/bin/kyuubi status"]
+              command: ["/bin/bash", "-c", "exec /bin/bash \"$KYUUBI_HOME/bin/kyuubi\" status"]
             initialDelaySeconds: {{ .Values.livenessProbe.initialDelaySeconds }}
             periodSeconds: {{ .Values.livenessProbe.periodSeconds }}
             timeoutSeconds: {{ .Values.livenessProbe.timeoutSeconds }}
@@ -97,7 +121,7 @@ spec:
           {{- if .Values.readinessProbe.enabled }}
           readinessProbe:
             exec:
-              command: ["/bin/bash", "-c", "$KYUUBI_HOME/bin/kyuubi status"]
+              command: ["/bin/bash", "-c", "exec /bin/bash \"$KYUUBI_HOME/bin/kyuubi\" status"]
             initialDelaySeconds: {{ .Values.readinessProbe.initialDelaySeconds }}
             periodSeconds: {{ .Values.readinessProbe.periodSeconds }}
             timeoutSeconds: {{ .Values.readinessProbe.timeoutSeconds }}
@@ -112,6 +136,16 @@ spec:
               mountPath: {{ .Values.kyuubiConfDir }}
             - name: conf-spark
               mountPath: {{ .Values.sparkConfDir }}
+            {{- if $hasHadoop }}
+            - name: conf-hadoop
+              mountPath: {{ .Values.hadoopConfDir | quote }}
+              readOnly: true
+            {{- end }}
+            {{- if $jdbc.enabled }}
+            - name: jdbc-auth-password
+              mountPath: /var/run/kyuubi-jdbc-auth
+              readOnly: true
+            {{- end }}
             {{- with .Values.volumeMounts }}
               {{- tpl (toYaml .) $ | nindent 12 }}
             {{- end }}
@@ -125,6 +159,21 @@ spec:
         - name: conf-spark
           configMap:
             name: {{ .Release.Name }}-spark
+        {{- if $hasHadoop }}
+        - name: conf-hadoop
+          configMap:
+            name: {{ .Release.Name }}-hadoop
+        {{- end }}
+        {{- if $jdbc.enabled }}
+        - name: jdbc-auth-password
+          secret:
+            secretName: {{ $jdbc.passwordSecret.name | quote }}
+            optional: false
+            defaultMode: 0444
+            items:
+              - key: {{ $jdbc.passwordSecret.key | quote }}
+                path: password
+        {{- end }}
         {{- with .Values.volumes }}
           {{- tpl (toYaml .) $ | nindent 8 }}
         {{- end }}

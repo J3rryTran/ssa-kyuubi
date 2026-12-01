@@ -70,9 +70,9 @@ COPY hadoop-native ${HADOOP_HOME}/lib/native
 ENV LD_LIBRARY_PATH=${HADOOP_HOME}/lib/native${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}
 
 WORKDIR ${KYUUBI_HOME}
-RUN chown -R kyuubi:root ${KYUUBI_HOME} && \
-    chmod ug+rw -R ${KYUUBI_HOME} && \
-    chmod a+rwx -R ${KYUUBI_WORK_DIR_ROOT}
+RUN chown -R ${kyuubi_uid}:0 /opt/kyuubi \
+    && chmod -R g=u /opt/kyuubi \
+    && chmod a+rx /opt/kyuubi /opt/kyuubi/bin /opt/kyuubi/bin/* /opt/kyuubi/sbin/* 2>/dev/null || true
 
 CMD [ "./bin/kyuubi", "run" ]
 

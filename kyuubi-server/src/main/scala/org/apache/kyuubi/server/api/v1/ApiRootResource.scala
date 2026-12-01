@@ -49,6 +49,12 @@ private[v1] class ApiRootResource extends ApiRequestContext {
   @Produces(Array(MediaType.TEXT_PLAIN))
   def ping(): String = "pong"
 
+  @Path("compute/jobs")
+  def managedCompute: Class[ManagedComputeResource] = classOf[ManagedComputeResource]
+
+  @Path("engine-profiles")
+  def engineProfiles: Class[EngineProfilesResource] = classOf[EngineProfilesResource]
+
   @Path("sessions")
   def sessions: Class[SessionsResource] = classOf[SessionsResource]
 

@@ -22,7 +22,7 @@ import java.nio.charset.StandardCharsets
 import java.util.Date
 import javax.security.sasl.AuthenticationException
 
-import com.nimbusds.jose.{JWSAlgorithm, JWSHeader}
+import com.nimbusds.jose.{JOSEObjectType, JWSAlgorithm, JWSHeader, PlainHeader}
 import com.nimbusds.jose.crypto.RSASSASigner
 import com.nimbusds.jose.jwk.{JWKSet, RSAKey}
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator
@@ -82,6 +82,8 @@ class JwtTokenAuthenticationProviderSuite extends KyuubiFunSuite {
     conf.set(JwtTokenAuthenticationProvider.AUDIENCE, audience)
     conf.set(JwtTokenAuthenticationProvider.CONNECT_TIMEOUT_MS, "5000")
     conf.set(JwtTokenAuthenticationProvider.READ_TIMEOUT_MS, "5000")
+    // Business tests use RFC 9068 tokens; default-policy tests explicitly unset this key.
+    conf.set(JwtTokenAuthenticationProvider.EXPECTED_TYP, "at+jwt")
     extra.foreach { case (k, v) => conf.set(k, v) }
     conf
   }
@@ -105,13 +107,26 @@ class JwtTokenAuthenticationProviderSuite extends KyuubiFunSuite {
     username.foreach(u => builder.claim("preferred_username", u))
     if (azp != null) builder.claim("azp", azp)
     val headerBuilder = new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(keyId)
-    if (typ != null) headerBuilder.`type`(new com.nimbusds.jose.JOSEObjectType(typ))
+    if (typ != null) headerBuilder.`type`(new JOSEObjectType(typ))
     val jwt = new SignedJWT(headerBuilder.build(), builder.build())
     jwt.sign(new RSASSASigner(signer))
     jwt.serialize()
   }
 
   private def credential(token: String) = DefaultTokenCredential(token)
+
+  private def assertNimbusTypePolicy(conf: KyuubiConf): Unit = {
+    val provider = new JwtTokenAuthenticationProvider(conf)
+    Seq("JWT", null).foreach { typ =>
+      assert(provider.authenticate(credential(signedToken(typ = typ))).getName === "alice")
+    }
+    Seq("at+jwt", "custom+jwt").foreach { typ =>
+      val error = intercept[AuthenticationException] {
+        provider.authenticate(credential(signedToken(typ = typ)))
+      }
+      assert(error.getMessage.contains("JOSE header typ"))
+    }
+  }
 
   test("valid access token authenticates and maps the username claim") {
     val provider = new JwtTokenAuthenticationProvider(baseConf())
@@ -121,38 +136,43 @@ class JwtTokenAuthenticationProviderSuite extends KyuubiFunSuite {
 
   test("expired token is rejected") {
     val provider = new JwtTokenAuthenticationProvider(baseConf())
-    intercept[AuthenticationException] {
+    val error = intercept[AuthenticationException] {
       provider.authenticate(credential(signedToken(expMillisFromNow = -60000L, typ = "at+jwt")))
     }
+    assert(error.getMessage.contains("Expired JWT"))
   }
 
   test("wrong issuer is rejected") {
     val provider = new JwtTokenAuthenticationProvider(baseConf())
-    intercept[AuthenticationException] {
+    val error = intercept[AuthenticationException] {
       provider.authenticate(
         credential(signedToken(iss = "https://evil.example.com", typ = "at+jwt")))
     }
+    assert(error.getMessage.contains("not in accepted issuers"))
   }
 
   test("wrong audience is rejected") {
     val provider = new JwtTokenAuthenticationProvider(baseConf())
-    intercept[AuthenticationException] {
+    val error = intercept[AuthenticationException] {
       provider.authenticate(credential(signedToken(aud = "some-other-audience", typ = "at+jwt")))
     }
+    assert(error.getMessage.contains("audience rejected"))
   }
 
   test("missing username claim is rejected") {
     val provider = new JwtTokenAuthenticationProvider(baseConf())
-    intercept[AuthenticationException] {
+    val error = intercept[AuthenticationException] {
       provider.authenticate(credential(signedToken(username = None, typ = "at+jwt")))
     }
+    assert(error.getMessage.contains("missing the username claim"))
   }
 
   test("bad signature is rejected") {
     val provider = new JwtTokenAuthenticationProvider(baseConf())
-    intercept[AuthenticationException] {
+    val error = intercept[AuthenticationException] {
       provider.authenticate(credential(signedToken(signer = otherKey, typ = "at+jwt")))
     }
+    assert(error.getMessage.contains("Invalid signature"))
   }
 
   test("unsigned (alg=none) token is rejected") {
@@ -166,42 +186,56 @@ class JwtTokenAuthenticationProviderSuite extends KyuubiFunSuite {
       .issueTime(new Date(now))
       .claim("preferred_username", "alice")
       .build()
-    val plain = new PlainJWT(claims).serialize()
-    intercept[AuthenticationException] {
+    val header = new PlainHeader.Builder().`type`(new JOSEObjectType("at+jwt")).build()
+    val plain = new PlainJWT(header, claims).serialize()
+    val error = intercept[AuthenticationException] {
       provider.authenticate(credential(plain))
     }
+    assert(error.getMessage.contains("Unsecured"))
   }
 
   test("token issued in the future is rejected") {
     val provider = new JwtTokenAuthenticationProvider(baseConf())
-    intercept[AuthenticationException] {
+    val error = intercept[AuthenticationException] {
       provider.authenticate(credential(signedToken(iatMillisFromNow = 120000L, typ = "at+jwt")))
     }
+    assert(error.getMessage.contains("iat"))
   }
 
   test("configured expected typ rejects a mismatching (ID) token and accepts a matching one") {
     val provider = new JwtTokenAuthenticationProvider(
       baseConf(Map(JwtTokenAuthenticationProvider.EXPECTED_TYP -> "at+jwt")))
-    // ID-token-like: typ=JWT -> rejected
-    intercept[AuthenticationException] {
-      provider.authenticate(credential(signedToken(typ = "JWT")))
+    Seq("JWT", "custom+jwt", null).foreach { typ =>
+      val error = intercept[AuthenticationException] {
+        provider.authenticate(credential(signedToken(typ = typ)))
+      }
+      assert(error.getMessage.contains("JOSE header typ"))
     }
     // access token with typ=at+jwt -> accepted
     val principal = provider.authenticate(credential(signedToken(typ = "at+jwt")))
     assert(principal.getName === "alice")
   }
 
-  test("unset expected.typ accepts typ=JWT (Keycloak default) and a token without typ") {
-    val provider = new JwtTokenAuthenticationProvider(baseConf())
-    assert(provider.authenticate(credential(signedToken(typ = "JWT"))).getName === "alice")
-    assert(provider.authenticate(credential(signedToken(typ = null))).getName === "alice")
+  test("unset expected.typ retains the Nimbus JWT or absent type policy") {
+    assertNimbusTypePolicy(baseConf().unset(JwtTokenAuthenticationProvider.EXPECTED_TYP))
   }
 
-  test("empty expected.typ disables the check") {
+  test("empty or whitespace expected.typ retains Nimbus type checking") {
+    Seq("", "   ").foreach { value =>
+      assertNimbusTypePolicy(baseConf(Map(JwtTokenAuthenticationProvider.EXPECTED_TYP -> value)))
+    }
+  }
+
+  test("configured expected.typ JWT rejects at+jwt and missing types") {
     val provider = new JwtTokenAuthenticationProvider(
-      baseConf(Map(JwtTokenAuthenticationProvider.EXPECTED_TYP -> "")))
-    val principal = provider.authenticate(credential(signedToken(typ = null)))
-    assert(principal.getName === "alice")
+      baseConf(Map(JwtTokenAuthenticationProvider.EXPECTED_TYP -> "JWT")))
+    assert(provider.authenticate(credential(signedToken(typ = "JWT"))).getName === "alice")
+    Seq("at+jwt", null).foreach { typ =>
+      val error = intercept[AuthenticationException] {
+        provider.authenticate(credential(signedToken(typ = typ)))
+      }
+      assert(error.getMessage.contains("JOSE header typ"))
+    }
   }
 
   test("custom username claim is honored") {
@@ -234,9 +268,10 @@ class JwtTokenAuthenticationProviderSuite extends KyuubiFunSuite {
     assert(subjectFor(inClusterIssuer) === "alice")
 
     // Unknown issuer fails
-    intercept[AuthenticationException] {
+    val error = intercept[AuthenticationException] {
       subjectFor("https://unknown.issuer.com/realms/lakehouse")
     }
+    assert(error.getMessage.contains("not in accepted issuers"))
   }
 
   test("JwtIssuers.parse handles whitespace, empty items, and trailing slashes") {
@@ -267,12 +302,16 @@ class JwtTokenAuthenticationProviderSuite extends KyuubiFunSuite {
       .expirationTime(new Date(now + 600000L))
       .issueTime(new Date(now))
       .claim("preferred_username", "alice")
-    val header = new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(keyId).build()
+    val header = new JWSHeader.Builder(JWSAlgorithm.RS256)
+      .keyID(keyId)
+      .`type`(new JOSEObjectType("at+jwt"))
+      .build()
     val jwt = new SignedJWT(header, builder.build())
     jwt.sign(new RSASSASigner(rsaKey))
-    intercept[AuthenticationException] {
+    val error = intercept[AuthenticationException] {
       provider.authenticate(credential(jwt.serialize()))
     }
+    assert(error.getMessage.contains("JWT missing required claims: [iss]"))
   }
 
   test("valid issuer with bad aud or signature still fails") {
@@ -281,15 +320,17 @@ class JwtTokenAuthenticationProviderSuite extends KyuubiFunSuite {
       baseConf(Map(JwtTokenAuthenticationProvider.ISSUER -> s"$issuer, $dnsIssuer")))
 
     // Right issuer but wrong aud
-    intercept[AuthenticationException] {
+    val wrongAudience = intercept[AuthenticationException] {
       provider.authenticate(
         credential(signedToken(iss = dnsIssuer, aud = "wrong-aud", typ = "at+jwt")))
     }
+    assert(wrongAudience.getMessage.contains("audience rejected"))
     // Right issuer but wrong signature
-    intercept[AuthenticationException] {
+    val badSignature = intercept[AuthenticationException] {
       provider.authenticate(
         credential(signedToken(iss = dnsIssuer, signer = otherKey, typ = "at+jwt")))
     }
+    assert(badSignature.getMessage.contains("Invalid signature"))
   }
 
   test("allowed.azp accepts a listed azp and rejects others / missing") {

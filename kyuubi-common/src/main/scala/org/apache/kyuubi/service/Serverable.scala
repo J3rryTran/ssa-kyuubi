@@ -20,6 +20,8 @@ package org.apache.kyuubi.service
 import java.util.concurrent.atomic.AtomicBoolean
 
 import org.apache.kyuubi.config.KyuubiConf
+import org.apache.kyuubi.session.SessionHandle
+import org.apache.kyuubi.shaded.hive.service.rpc.thrift.TProtocolVersion
 
 /**
  * A [[Serverable]] is an abstraction for concreting kyuubi server and engines
@@ -41,9 +43,23 @@ abstract class Serverable(name: String) extends CompositeService(name) {
 
   val frontendServices: Seq[AbstractFrontendService]
 
+  /** Optional domain services start after the backend and before any public frontend. */
+  protected def auxiliaryServices: Seq[Service] = Nil
+
+  /** Frontends call this only after authentication and proxy authorization. */
+  def openFrontendSession(
+      protocol: TProtocolVersion,
+      authenticatedUser: String,
+      sessionUser: String,
+      password: String,
+      ipAddress: String,
+      configuration: Map[String, String]): SessionHandle =
+    backendService.openSession(protocol, sessionUser, password, ipAddress, configuration)
+
   override def initialize(conf: KyuubiConf): Unit = synchronized {
     this.conf = conf
     addService(backendService)
+    auxiliaryServices.foreach(addService)
     frontendServices.foreach(addService)
     super.initialize(conf)
   }

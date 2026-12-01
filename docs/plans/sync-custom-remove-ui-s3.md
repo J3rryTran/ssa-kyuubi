@@ -67,7 +67,7 @@ hoặc suite tương đương trong `kyuubi-server`).
 
 ### 1.5 Danh sách GIỮ `ssa` (tuyệt đối không copy từ custom)
 
-`docker/Dockerfile`, `docker/python-for-notebook/Dockerfile.spark-py311`, `bin/build-spark-image.sh`,
+`docker/Dockerfile`, `docker/python-for-notebook/Dockerfile.spark-py310`, `bin/build-spark-image.sh`,
 `bin/docker-image-tool.sh` (ssa chỉ khác comment), `build/dist`, `charts/kyuubi/values.yaml` (ssa có
 RBAC đầy đủ hơn), `.gitignore`, `.gitattributes`, `AGENTS.md`, `README.md`,
 `kyuubi-common/.../KyuubiConf.scala` (ssa có `ENGINE_FORCE_EXIT_ON_STOP`),
@@ -182,7 +182,7 @@ thành công (Web UI không còn để kiểm).
 
 ### 3.1 Hiện trạng và lý do
 
-- Image **Spark** (`Dockerfile.spark-py311`) đã tải `hadoop-aws-3.3.4`, `aws-java-sdk-bundle-1.12.262`,
+- Image **Spark** (`Dockerfile.spark-py310`, tên mới sau cập nhật Python ngày 2026-11-19) đã tải `hadoop-aws-3.3.4`, `aws-java-sdk-bundle-1.12.262`,
   `iceberg-aws-bundle-1.10.0` → engine đọc/ghi S3 bình thường. **Không thiếu ở đây.**
 - Image **Kyuubi server** (`docker/Dockerfile`) chỉ tải `mysql-connector-j`. Classpath của JVM server
   (`/opt/kyuubi/jars`) không có `hadoop-aws`, nên bất kỳ thao tác `s3a://` nào **do chính server** làm

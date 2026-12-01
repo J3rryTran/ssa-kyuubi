@@ -43,7 +43,7 @@ import org.apache.kyuubi.service.authentication.{TokenAuthenticationProvider, To
  *
  * It is provider-independent and wired via `kyuubi.authentication.custom.bearer.class`. Validation
  * covers signature (allow-listed algorithms only, `alg=none` rejected), `iss`, `aud`, `exp`,
- * `nbf`, `iat`, and (when configured) the JOSE `typ` header to reject OIDC ID tokens.
+ * `nbf`, `iat`, and the JOSE `typ` header (Nimbus defaults to `JWT` or an absent header).
  * On success, the configured username claim (default `preferred_username`) is the session user.
  *
  * Configuration keys (read raw from [[KyuubiConf]], so Kyuubi core is untouched):
@@ -52,7 +52,7 @@ import org.apache.kyuubi.service.authentication.{TokenAuthenticationProvider, To
  *  - `kyuubi.authentication.jwt.jwks.url` (optional) JWKS URL; else discovered from the issuer
  *  - `kyuubi.authentication.jwt.username.claim` (default `preferred_username`)
  *  - `kyuubi.authentication.jwt.allowed.algorithms` (default `RS256`, comma-separated)
- *  - `kyuubi.authentication.jwt.expected.typ` (optional) required JOSE `typ`, e.g. `at+jwt`
+ *  - `kyuubi.authentication.jwt.expected.typ` (optional) overrides the Nimbus JOSE `typ` policy
  *  - `kyuubi.authentication.jwt.allowed.azp` (optional) allowed authorized party (`azp`),
  *    comma-separated
  *  - `kyuubi.authentication.jwt.clock.skew.seconds` (default `30`)
@@ -88,8 +88,8 @@ class JwtTokenAuthenticationProvider(conf: KyuubiConf)
     raw.split(",").map(_.trim).filter(_.nonEmpty).map(JWSAlgorithm.parse).toSet
   }
   /**
-   * Required JOSE `typ`. Unset or empty means no check, since Keycloak issues access tokens
-   * with `typ=JWT` by default. Set it to `at+jwt` only when the IdP emits RFC 9068 tokens.
+   * Required JOSE `typ`. Unset, empty or whitespace retains Nimbus defaults: `JWT` or an
+   * absent header. Set it explicitly to `JWT` or `at+jwt` to require that exact type.
    */
   private val expectedTyp: Option[String] =
     conf.getOption(EXPECTED_TYP).map(_.trim).filter(_.nonEmpty)
@@ -112,7 +112,7 @@ class JwtTokenAuthenticationProvider(conf: KyuubiConf)
   info(s"Initialized JWT authentication: issuers=${issuers.mkString(",")}, jwksUrl=$jwksUrl, " +
     s"audience=${audiences.mkString(",")}, usernameClaim=$usernameClaim, " +
     s"allowedAlgorithms=${allowedAlgorithms.map(_.getName).mkString(",")}, " +
-    s"expectedTyp=${expectedTyp.getOrElse("<disabled>")}, " +
+    s"expectedTyp=${expectedTyp.getOrElse("<Nimbus default: JWT or absent>")}, " +
     s"allowedAzp=${if (allowedAzp.isEmpty) "<any>" else allowedAzp.mkString(",")}")
 
   override def authenticate(credential: TokenCredential): Principal = {

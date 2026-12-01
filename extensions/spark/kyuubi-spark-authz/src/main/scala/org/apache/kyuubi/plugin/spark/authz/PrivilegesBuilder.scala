@@ -105,8 +105,12 @@ object PrivilegesBuilder {
           //   1. `MapInPandas`, `ScriptTransformation`
           //   2. `Project` output only have constant value
           if (columnPrune(p.references.toSeq ++ p.output, p.inputSet).isEmpty) {
-            // If plan is project and output don't have relation to input, can ignore.
-            if (!p.isInstanceOf[Project]) {
+            if (p.isInstanceOf[Project]) {
+              // Column pruning can insert Project(Nil, table) for COUNT(*) or SELECT 1.
+              // No referenced columns does not mean no table access. Keep walking without
+              // inventing references, so predicates below this project can still prune columns.
+              buildQuery(child, privilegeObjects, Nil, conditionList, spark)
+            } else {
               buildQuery(
                 child,
                 privilegeObjects,
