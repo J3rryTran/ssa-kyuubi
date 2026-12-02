@@ -8,6 +8,11 @@ FROM ${PYTHON_IMAGE}
 
 ARG HADOOP_PRESENT=false
 ARG GLUTEN_PRESENT=false
+# OpenLineage Spark listener (Scala 2.12 build for Spark 3.5) and kafka-clients.
+# kafka-clients 3.4.1 is the Kafka version Spark 3.5.x is built with; its runtime deps
+# (zstd-jni, lz4-java, snappy-java, slf4j-api) already ship in ${SPARK_HOME}/jars.
+ARG OPENLINEAGE_VERSION=1.55.0
+ARG KAFKA_CLIENTS_VERSION=3.4.1
 
 # Fail early if a custom base does not provide Debian 12 and the Python contract.
 RUN . /etc/os-release && \
@@ -74,7 +79,9 @@ RUN cd ${SPARK_HOME}/jars && \
     curl -fSL -O https://repo1.maven.org/maven2/org/graalvm/sdk/graal-sdk/22.3.5/graal-sdk-22.3.5.jar && \
     curl -fSL -O https://repo1.maven.org/maven2/org/graalvm/truffle/truffle-api/22.3.5/truffle-api-22.3.5.jar && \
 	curl -fSL -O https://repo1.maven.org/maven2/org/apache/calcite/calcite-core/1.16.0/calcite-core-1.16.0.jar && \
-    curl -fSL -O https://repo1.maven.org/maven2/org/graalvm/regex/regex/22.3.5/regex-22.3.5.jar
+    curl -fSL -O https://repo1.maven.org/maven2/org/graalvm/regex/regex/22.3.5/regex-22.3.5.jar && \
+    curl -fSL -O https://repo1.maven.org/maven2/io/openlineage/openlineage-spark_2.12/${OPENLINEAGE_VERSION}/openlineage-spark_2.12-${OPENLINEAGE_VERSION}.jar && \
+    curl -fSL -O https://repo1.maven.org/maven2/org/apache/kafka/kafka-clients/${KAFKA_CLIENTS_VERSION}/kafka-clients-${KAFKA_CLIENTS_VERSION}.jar
 
 # COPY python-requirements.txt /tmp/python-requirements.txt
 

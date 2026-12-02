@@ -59,6 +59,29 @@ Add python packages into ***ssa-kyuubi/docker/python-for-notebook/requirement.tx
 bin/build-spark-image.sh -r docker.io/<name_user> -i <name_repo> -t <tag> -s /path/to/ssa-kyuubi/spark/spark-3.5.5-bin-hadoop3 -d /path/to/ssa-kyuubi/hadoop/3.3.4/lib/native
 ```
 
+### OpenLineage and Kafka client
+
+The Spark image also bundles `openlineage-spark_2.12` 1.55.0 and `kafka-clients` 3.4.1 (the Kafka version Spark 3.5
+is built with) in `/opt/spark/jars`. Lineage is **disabled by default**; enable it per engine/session through
+`kyuubi-defaults.conf` or `spark-defaults.conf`:
+
+```properties
+spark.extraListeners=io.openlineage.spark.agent.OpenLineageSparkListener
+spark.openlineage.namespace=<cluster-name>
+# HTTP transport (e.g. Marquez)
+spark.openlineage.transport.type=http
+spark.openlineage.transport.url=http://marquez-api:5000
+# Kafka transport (uses the bundled kafka-clients)
+# spark.openlineage.transport.type=kafka
+# spark.openlineage.transport.topicName=openlineage.events
+# spark.openlineage.transport.properties.bootstrap.servers=kafka-0:9092
+# spark.openlineage.transport.properties.key.serializer=org.apache.kafka.common.serialization.StringSerializer
+# spark.openlineage.transport.properties.value.serializer=org.apache.kafka.common.serialization.StringSerializer
+```
+
+Other transports: `console` (logs events) and `file` (`spark.openlineage.transport.location`).
+If `spark.extraListeners` already has a value, list both, comma separated.
+
 ## Push the Docker image
 
 ```bash
