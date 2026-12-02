@@ -15,6 +15,8 @@
   limitations under the License.
 */}}
 
+{{- include "kyuubi.jdbcAuthentication.validate" . }}
+{{- $jdbc := .Values.jdbcAuthentication | default dict }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -45,6 +47,35 @@ data:
     {{- with .Values.kyuubiConf.kyuubiDefaults }}
       {{- tpl . $ | nindent 4 }}
     {{- end }}
+    {{- with .Values.kyuubiConf.extraDefaults }}
+    ## Additional user provided Kyuubi configurations
+      {{- tpl . $ | nindent 4 }}
+    {{- end }}
+    {{- $managedCompute := .Values.managedCompute | default dict }}
+    {{- if $managedCompute.enabled }}
+    ## Managed workload helper; emitted last without replacing Profile store defaults.
+    kyuubi.compute.managed.enabled=true
+    kyuubi.compute.managed.ha.required=true
+    kyuubi.compute.binding.trusted.runner.users={{ join "," (required "managedCompute requires trustedRunnerUsers" $managedCompute.trustedRunnerUsers) }}
+    kyuubi.compute.job.timeout={{ $managedCompute.jobTimeout | default "PT1H" }}
+    kyuubi.compute.job.heartbeat.timeout={{ $managedCompute.jobHeartbeatTimeout | default "PT2M" }}
+    kyuubi.compute.binding.ttl={{ $managedCompute.bindingTtl | default "PT65M" }}
+    kyuubi.compute.attach.reservation.ttl={{ $managedCompute.attachReservationTtl | default "PT3M" }}
+    {{- end }}
+    {{- if $jdbc.enabled }}
+    ## Authoritative authentication, last. Secret password is added only in pod RAM.
+    kyuubi.authentication=CUSTOM
+    kyuubi.authentication.custom.class=org.apache.kyuubi.service.authentication.JdbcAuthenticationProviderImpl
+    kyuubi.authentication.custom.basic.class=org.apache.kyuubi.service.authentication.JdbcAuthenticationProviderImpl
+    kyuubi.authentication.jdbc.driver.class=org.postgresql.Driver
+    kyuubi.authentication.jdbc.url={{ $jdbc.url }}
+    kyuubi.authentication.jdbc.user=kyuubi_auth_reader
+    kyuubi.authentication.jdbc.query={{ include "kyuubi.jdbcAuthentication.query" . }}
+    {{- end }}
+  {{- if $jdbc.enabled }}
+  with-jdbc-auth.sh: |
+    {{- .Files.Get "files/with-jdbc-auth.sh" | nindent 4 }}
+  {{- end }}
   {{- with .Values.kyuubiConf.log4j2 }}
   log4j2.xml: |
     {{- tpl . $ | nindent 4 }}

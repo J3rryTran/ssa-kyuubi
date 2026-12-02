@@ -121,6 +121,12 @@
         <scala.version>2.12.19</scala.version>
         <scala.binary.version>2.12</scala.binary.version>
         <scala-collection-compat.version>2.12.0</scala-collection-compat.version>
+        <!--
+          scala-maven-plugin still adds source roots the way Maven 4 deprecates, so every module
+          logs the same warning. Silencing it here keeps real warnings visible; drop this once the
+          plugin is upgraded.
+        -->
+        <maven.project.sourceRoots.warningsDisabled>true</maven.project.sourceRoots.warningsDisabled>
 
         <arrow.version>16.0.0</arrow.version>
         <!-- Please don't upgrade the version to 4.10+, it depends on JDK 11 -->
@@ -128,6 +134,12 @@
         <antlr.st4.version>4.3.4</antlr.st4.version>
         <apache.archive.dist>https://www.apache.org/dyn/closer.lua</apache.archive.dist>
         <atlas.version>2.3.0</atlas.version>
+        <!-- Must be the aws-java-sdk.version pinned by hadoop-project ${hadoop.version} -->
+        <aws-java-sdk-bundle.version>1.12.262</aws-java-sdk-bundle.version>
+        <!-- Must match the solr-solrj version on the Spark engine classpath (JavaBinCodec needs solr-api since Solr 9.7) -->
+        <solr-api.version>9.10.1</solr-api.version>
+        <!-- jakarta.* namespace JAX-RS used by solr-api; Kyuubi's own Jersey 2 keeps jakarta.ws.rs-api 2.x (javax.*) -->
+        <solr-api.jakarta.ws.rs.version>3.1.0</solr-api.jakarta.ws.rs.version>
         <byte-buddy.version>1.14.15</byte-buddy.version>
         <bouncycastle.version>1.78</bouncycastle.version>
         <codahale.metrics.version>4.2.30</codahale.metrics.version>
@@ -150,7 +162,7 @@
         <grpc.version>1.65.1</grpc.version>
         <guava.version>33.3.1-jre</guava.version>
         <guava.failureaccess.version>1.0.2</guava.failureaccess.version>
-        <hadoop.version>3.3.6</hadoop.version>
+        <hadoop.version>3.3.4</hadoop.version>
         <hikaricp.version>4.0.3</hikaricp.version>
         <fliptables.verion>1.1.1</fliptables.verion>
         <hive.version>3.1.3</hive.version>
@@ -221,11 +233,6 @@
         <trino.tpch.version>1.1</trino.tpch.version>
         <vertx.version>4.5.3</vertx.version>
 
-        <!-- webui -->
-        <webui.skip>true</webui.skip>
-        <node.version>v20.17.0</node.version>
-        <pnpm.version>v9.11.0</pnpm.version>
-
         <hive.jdbc.artifact>kyuubi-hive-jdbc</hive.jdbc.artifact>
 
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -236,8 +243,6 @@
         <maven.plugin.download.cache.path></maven.plugin.download.cache.path>
         <maven.plugin.enforcer.mojo.rules.version>1.11.0</maven.plugin.enforcer.mojo.rules.version>
         <maven.plugin.flatten.version>1.6.0</maven.plugin.flatten.version>
-        <maven.plugin.frontend.version>1.12.1</maven.plugin.frontend.version>
-        <maven.plugin.frontend.inheritsProxyConfigFromMaven>false</maven.plugin.frontend.inheritsProxyConfigFromMaven>
         <maven.plugin.scala.version>4.9.2</maven.plugin.scala.version>
         <maven.plugin.scalatest.version>2.2.0</maven.plugin.scalatest.version>
         <maven.plugin.scalatest.exclude.tags>org.scalatest.tags.Slow</maven.plugin.scalatest.exclude.tags>
@@ -390,6 +395,41 @@
                     <exclusion>
                         <groupId>commons-logging</groupId>
                         <artifactId>commons-logging</artifactId>
+                    </exclusion>
+                </exclusions>
+            </dependency>
+
+            <dependency>
+                <groupId>org.apache.hadoop</groupId>
+                <artifactId>hadoop-aws</artifactId>
+                <version>${hadoop.version}</version>
+                <exclusions>
+                    <exclusion>
+                        <groupId>org.wildfly.openssl</groupId>
+                        <artifactId>wildfly-openssl</artifactId>
+                    </exclusion>
+                </exclusions>
+            </dependency>
+
+            <dependency>
+                <groupId>com.amazonaws</groupId>
+                <artifactId>aws-java-sdk-bundle</artifactId>
+                <version>${aws-java-sdk-bundle.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.solr</groupId>
+                <artifactId>solr-api</artifactId>
+                <version>${solr-api.version}</version>
+                <exclusions>
+                    <!-- 3.x would evict the 2.x (javax.ws.rs) that Jersey needs; shipped separately by kyuubi-assembly -->
+                    <exclusion>
+                        <groupId>jakarta.ws.rs</groupId>
+                        <artifactId>jakarta.ws.rs-api</artifactId>
+                    </exclusion>
+                    <!-- Same io.swagger.v3.oas.annotations packages as swagger-annotations 2.2.1 already shipped -->
+                    <exclusion>
+                        <groupId>io.swagger.core.v3</groupId>
+                        <artifactId>swagger-annotations-jakarta</artifactId>
                     </exclusion>
                 </exclusions>
             </dependency>
@@ -1640,9 +1680,6 @@
                             <fileset>
                                 <directory>${project.basedir}/spark-warehouse</directory>
                             </fileset>
-                            <fileset>
-                                <directory>${project.basedir}/web-ui/dist</directory>
-                            </fileset>
                         </filesets>
                     </configuration>
                 </plugin>
@@ -1741,7 +1778,6 @@
                             <excludes>
                                 <exclude>docs/*/lib/python*/**/*.md</exclude>
                                 <exclude>docs/plans/**/*.md</exclude>
-                                <exclude>docs/notebook/**/*.md</exclude>
                                 <exclude>docs/security/**/*.md</exclude>
                             </excludes>
                             <flexmark>
@@ -1813,17 +1849,6 @@
                     </dependencies>
                 </plugin>
 
-                <plugin>
-                    <groupId>com.github.eirslett</groupId>
-                    <artifactId>frontend-maven-plugin</artifactId>
-                    <version>${maven.plugin.frontend.version}</version>
-                    <configuration>
-                        <nodeVersion>${node.version}</nodeVersion>
-                        <pnpmVersion>${pnpm.version}</pnpmVersion>
-                        <npmInheritsProxyConfigFromMaven>${maven.plugin.frontend.inheritsProxyConfigFromMaven}</npmInheritsProxyConfigFromMaven>
-                        <pnpmInheritsProxyConfigFromMaven>${maven.plugin.frontend.inheritsProxyConfigFromMaven}</pnpmInheritsProxyConfigFromMaven>
-                    </configuration>
-                </plugin>
             </plugins>
         </pluginManagement>
 
@@ -2187,13 +2212,6 @@
             <properties>
                 <maven.surefire.debug>${debugArgLine}</maven.surefire.debug>
                 <maven.plugin.scalatest.debug.enabled>true</maven.plugin.scalatest.debug.enabled>
-            </properties>
-        </profile>
-
-        <profile>
-            <id>web-ui</id>
-            <properties>
-                <webui.skip>false</webui.skip>
             </properties>
         </profile>
 

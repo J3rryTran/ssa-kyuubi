@@ -17,6 +17,7 @@
 
 package org.apache.kyuubi.plugin.spark.authz
 
+import org.apache.spark.sql.catalyst.optimizer.ColumnPruning
 import org.scalatest.Outcome
 
 import org.apache.kyuubi.Utils
@@ -52,6 +53,27 @@ class IcebergCatalogPrivilegesBuilderSuite extends V2CommandsPrivilegesSuite {
 
   override def withFixture(test: NoArgTest): Outcome = {
     test()
+  }
+
+  test("Iceberg column pruning retains privileges for column-free reads") {
+    val columns = spark.table(catalogTable).schema.fieldNames.toSet
+    val queries = Seq(
+      s"SELECT count(*) FROM $catalogTable",
+      s"SELECT count(1) FROM $catalogTable",
+      s"SELECT 1 FROM $catalogTable")
+    queries.foreach { query =>
+      // Reproduce the plan seen by authorization before V2 scan/aggregate pushdown.
+      val plan = ColumnPruning(sql(query).queryExecution.analyzed)
+      val (inputs, outputs, operationType) = PrivilegesBuilder.build(plan, spark)
+      assert(operationType === QUERY)
+      assert(outputs.isEmpty)
+      assert(inputs.size === 1, query)
+      val po = inputs.head
+      assertEqualsIgnoreCase(Some(catalogV2))(po.catalog)
+      assertEqualsIgnoreCase(namespace)(po.dbname)
+      assertEqualsIgnoreCase(catalogTableShort)(po.objectName)
+      assert(po.columns.toSet === columns)
+    }
   }
 
   test("DeleteFromIcebergTable") {

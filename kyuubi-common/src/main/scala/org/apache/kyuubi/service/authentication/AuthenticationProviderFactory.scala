@@ -17,6 +17,8 @@
 
 package org.apache.kyuubi.service.authentication
 
+import java.util.concurrent.ConcurrentHashMap
+import java.util.function.{Function => JFunction}
 import javax.security.sasl.AuthenticationException
 
 import org.apache.commons.lang3.StringUtils
@@ -30,10 +32,15 @@ import org.apache.kyuubi.util.ClassUtils
  */
 object AuthenticationProviderFactory {
 
-  final val OIDC_PASSWD_PROVIDER_CLASS =
-    "org.apache.kyuubi.auth.oidc.DenyPasswordAuthenticationProvider"
+  // Default provider classes for the built-in OIDC auth type. They live in the
+  // kyuubi-oidc-auth extension jar, which must be on the server classpath.
   final val OIDC_BEARER_PROVIDER_CLASS =
     "org.apache.kyuubi.auth.oidc.JwtTokenAuthenticationProvider"
+  final val OIDC_PASSWD_PROVIDER_CLASS =
+    "org.apache.kyuubi.auth.oidc.JwtPasswordAuthenticationProvider"
+  final val OIDC_DENY_PASSWD_PROVIDER_CLASS =
+    "org.apache.kyuubi.auth.oidc.DenyPasswordAuthenticationProvider"
+  final val JWT_PASSWORD_ENABLED = "kyuubi.authentication.jwt.password.enabled"
 
   @throws[AuthenticationException]
   def getAuthenticationProvider(
@@ -45,6 +52,10 @@ object AuthenticationProviderFactory {
     } else {
       getAuthenticationProviderForEngine(conf)
     }
+  }
+
+  private def isJwtPasswordAuthEnabled(conf: KyuubiConf): Boolean = {
+    conf.getOption(JWT_PASSWORD_ENABLED).map(_.trim.toBoolean).getOrElse(true)
   }
 
   private def getAuthenticationProviderForServer(
@@ -59,6 +70,15 @@ object AuthenticationProviderFactory {
         className.nonEmpty,
         "kyuubi.authentication.custom.class must be set when auth method was CUSTOM.")
       ClassUtils.createInstance(className.get, classOf[PasswdAuthenticationProvider], conf)
+    case AuthMethods.OIDC =>
+      val defaultProvider = if (isJwtPasswordAuthEnabled(conf)) {
+        OIDC_PASSWD_PROVIDER_CLASS
+      } else {
+        OIDC_DENY_PASSWD_PROVIDER_CLASS
+      }
+      val className =
+        conf.get(KyuubiConf.AUTHENTICATION_CUSTOM_CLASS).getOrElse(defaultProvider)
+      ClassUtils.createInstance(className, classOf[PasswdAuthenticationProvider], conf)
     case _ => throw new AuthenticationException("Not a valid authentication method")
   }
 
@@ -82,8 +102,22 @@ object AuthenticationProviderFactory {
         className.nonEmpty,
         "kyuubi.authentication.custom.basic.class must be set for http basic authentication.")
       ClassUtils.createInstance(className.get, classOf[PasswdAuthenticationProvider], conf)
+    case AuthMethods.OIDC =>
+      val defaultProvider = if (isJwtPasswordAuthEnabled(conf)) {
+        OIDC_PASSWD_PROVIDER_CLASS
+      } else {
+        OIDC_DENY_PASSWD_PROVIDER_CLASS
+      }
+      val className = conf.get(KyuubiConf.AUTHENTICATION_CUSTOM_BASIC_CLASS)
+        .getOrElse(defaultProvider)
+      ClassUtils.createInstance(className, classOf[PasswdAuthenticationProvider], conf)
     case _ => throw new AuthenticationException("Not a valid authentication method")
   }
+
+  // A provider is heavyweight (fetches JWKS, holds a key cache), so reuse one instance
+  // across requests instead of rebuilding it every time.
+  private val bearerProviders =
+    new ConcurrentHashMap[String, TokenAuthenticationProvider]()
 
   def getHttpBearerAuthenticationProvider(
       providerClass: String,
@@ -91,6 +125,14 @@ object AuthenticationProviderFactory {
     require(
       !StringUtils.isBlank(providerClass),
       "kyuubi.authentication.custom.bearer.class must be set for http bearer authentication.")
-    ClassUtils.createInstance(providerClass, classOf[TokenAuthenticationProvider], conf)
+    bearerProviders.computeIfAbsent(
+      providerClass,
+      new JFunction[String, TokenAuthenticationProvider] {
+        override def apply(cls: String): TokenAuthenticationProvider =
+          ClassUtils.createInstance(cls, classOf[TokenAuthenticationProvider], conf)
+      })
   }
+
+  /** Test only: lets suites switch conf between cases. */
+  private[kyuubi] def resetBearerProviderCache(): Unit = bearerProviders.clear()
 }

@@ -931,11 +931,15 @@ class HiveCatalogRangerSparkExtensionSuite extends RangerSparkExtensionSuite {
                |AS
                |SELECT count(*) as cnt, sum(id) as sum_id FROM $db1.$table1
               """.stripMargin))
-        checkAnswer(someone, s"SELECT count(*) FROM $db1.$table1", Row(0) :: Nil)
-
-        checkAnswer(someone, s"SELECT count(*) FROM $db1.$view1", Row(0) :: Nil)
-
-        checkAnswer(someone, s"SELECT count(*) FROM $db1.$view2", Row(1) :: Nil)
+        // COUNT(*) must not bypass SELECT checks on a table or a permanent view.
+        Seq(table1, view1, view2).foreach { target =>
+          interceptContains[AccessControlException](
+            doAs(someone, sql(s"SELECT count(*) FROM $db1.$target").collect()))(
+            s"does not have [select] privilege on [$db1/$target/")
+        }
+        checkAnswer(admin, s"SELECT count(*) FROM $db1.$table1", Row(0) :: Nil)
+        checkAnswer(admin, s"SELECT count(*) FROM $db1.$view1", Row(0) :: Nil)
+        checkAnswer(admin, s"SELECT count(*) FROM $db1.$view2", Row(1) :: Nil)
 
         interceptEndsWith[AccessControlException](
           doAs(someone, sql(s"SELECT count(id) FROM $db1.$table1 WHERE id > 10").show()))(
@@ -1469,14 +1473,12 @@ class HiveCatalogRangerSparkExtensionSuite extends RangerSparkExtensionSuite {
       withCleanTmpResources(Seq((s"$db1.$table1", "table"), (s"$db1.$view1", "view"))) {
         doAs(admin, sql(s"CREATE TABLE IF NOT EXISTS $db1.$table1 (id int, scope int)"))
         doAs(admin, sql(s"CREATE VIEW $db1.$view1 AS SELECT * FROM $db1.$table1"))
-        checkAnswer(
-          someone,
-          s"SELECT count(*) FROM $db1.$table1 WHERE id > 1",
-          Row(0) :: Nil)
-        checkAnswer(
-          someone,
-          s"SELECT count(*) FROM $db1.$view1 WHERE id > 1",
-          Row(0) :: Nil)
+        Seq(table1, view1).foreach { target =>
+          val query = s"SELECT count(*) FROM $db1.$target WHERE id > 1"
+          interceptContains[AccessControlException](doAs(someone, sql(query).collect()))(
+            s"does not have [select] privilege on [$db1/$target/id]")
+          checkAnswer(admin, query, Row(0) :: Nil)
+        }
         interceptContains[AccessControlException](
           doAs(
             someone,

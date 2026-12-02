@@ -1,0 +1,48 @@
+{{/*
+  Licensed to the Apache Software Foundation (ASF) under one or more
+  contributor license agreements.  See the NOTICE file distributed with
+  this work for additional information regarding copyright ownership.
+  The ASF licenses this file to You under the Apache License, Version 2.0
+  (the "License"); you may not use this file except in compliance with
+  the License.  You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+*/}}
+
+{{- include "kyuubi.jdbcAuthentication.validate" . }}
+{{- $jdbc := .Values.jdbcAuthentication | default dict }}
+{{- $hadoop := .Values.hadoopConf | default dict }}
+{{- if or $hadoop.coreSite $jdbc.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-hadoop
+  labels:
+    {{- include "kyuubi.labels" . | nindent 4 }}
+data:
+  core-site.xml: |
+    {{- $xml := tpl ($hadoop.coreSite | default "<configuration>\n</configuration>") . | trim }}
+    {{- if $jdbc.enabled }}
+      {{- if or (not (hasSuffix "</configuration>" $xml)) (contains "hadoop.proxyuser.kyuubi-sa." $xml) }}
+        {{- fail "coreSite must end in </configuration> and must not contain another kyuubi-sa ACL" }}
+      {{- end }}
+      {{- trimSuffix "</configuration>" $xml | nindent 4 }}
+      <property>
+        <name>hadoop.proxyuser.kyuubi-sa.users</name>
+        <value>*</value>
+      </property>
+      <property>
+        <name>hadoop.proxyuser.kyuubi-sa.hosts</name>
+        <value>{{ join "," $jdbc.proxyHosts }}</value>
+      </property>
+    </configuration>
+    {{- else }}
+      {{- $xml | nindent 4 }}
+    {{- end }}
+{{- end }}

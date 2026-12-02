@@ -31,7 +31,6 @@ set -x
 KYUUBI_HOME="$(cd "`dirname "$0"`/.."; pwd)"
 DISTDIR="$KYUUBI_HOME/dist"
 MAKE_TGZ=false
-ENABLE_WEBUI=false
 FLINK_PROVIDED=false
 SPARK_PROVIDED=false
 HIVE_PROVIDED=false
@@ -44,12 +43,11 @@ function usage {
   echo ""
   echo "Usage:"
   echo "+----------------------------------------------------------------------------------------------+"
-  echo "| ./build/dist [--name <custom_name>] [--tgz] [--web-ui] [--flink-provided] [--hive-provided]  |"
+  echo "| ./build/dist [--name <custom_name>] [--tgz] [--flink-provided] [--hive-provided]            |"
   echo "|              [--spark-provided] [--mvn <maven_executable>] <maven build options>             |"
   echo "+----------------------------------------------------------------------------------------------+"
   echo "name:           -  custom binary name, using project version if undefined"
   echo "tgz:            -  whether to make a whole bundled package"
-  echo "web-ui:         -  whether to include web ui"
   echo "flink-provided: -  whether to make a package without Flink binary"
   echo "hive-provided:  -  whether to make a package without Hive binary"
   echo "spark-provided: -  whether to make a package without Spark binary"
@@ -68,9 +66,6 @@ while (( "$#" )); do
   case $1 in
     --tgz)
       MAKE_TGZ=true
-      ;;
-    --web-ui)
-      ENABLE_WEBUI=true
       ;;
     --flink-provided)
       FLINK_PROVIDED=true
@@ -187,12 +182,6 @@ SPARK_VERSION=$("$MVN" help:evaluate -Dexpression=spark.version $@ 2>/dev/null\
     | tail -n 1)
 
 # shellcheck disable=SC2068
-HADOOP_VERSION=$("$MVN" help:evaluate -Dexpression=hadoop.version $@ 2>/dev/null\
-    | grep -v "INFO"\
-    | grep -v "WARNING"\
-    | tail -n 1)
-
-# shellcheck disable=SC2068
 HIVE_VERSION=$("$MVN" help:evaluate -Dexpression=hive.version $@ 2>/dev/null\
     | grep -v "INFO"\
     | grep -v "WARNING"\
@@ -216,10 +205,6 @@ else
 fi
 
 MVN_DIST_OPT="-DskipTests -Dmaven.source.skip"
-
-if [[ "$ENABLE_WEBUI" == "true" ]]; then
-  MVN_DIST_OPT="$MVN_DIST_OPT -Pweb-ui"
-fi
 
 if [[ "$SPARK_PROVIDED" == "true" ]]; then
   MVN_DIST_OPT="$MVN_DIST_OPT -Pspark-provided"
@@ -281,7 +266,6 @@ mkdir -p "$DISTDIR/work"
 mkdir -p "$DISTDIR/jars"
 mkdir -p "$DISTDIR/db-scripts"
 mkdir -p "$DISTDIR/beeline-jars"
-mkdir -p "$DISTDIR/web-ui"
 mkdir -p "$DISTDIR/externals/engines/flink"
 mkdir -p "$DISTDIR/externals/engines/spark"
 mkdir -p "$DISTDIR/externals/engines/trino"
@@ -293,7 +277,7 @@ echo "Java $JAVA_VERSION" >> "$DISTDIR/RELEASE"
 echo "Scala $SCALA_VERSION" >> "$DISTDIR/RELEASE"
 echo "Flink $FLINK_VERSION" >> "$DISTDIR/RELEASE"
 echo "Spark $SPARK_VERSION" >> "$DISTDIR/RELEASE"
-echo "Kyuubi Hadoop $HADOOP_VERSION" >> "$DISTDIR/RELEASE"
+echo "Hadoop $HADOOP_VERSION" >> "$DISTDIR/RELEASE"
 echo "Hive $HIVE_VERSION" >> "$DISTDIR/RELEASE"
 # shellcheck disable=SC2145
 echo "Build flags: $@" >> "$DISTDIR/RELEASE"
@@ -320,7 +304,7 @@ cp "$KYUUBI_HOME/externals/kyuubi-flink-sql-engine/target/kyuubi-flink-sql-engin
 
 # Copy spark engines
 # shellcheck disable=SC2045
-for scala_version in 2.12 2.13; do
+for scala_version in 2.12; do
   cp "$KYUUBI_HOME/externals/kyuubi-spark-sql-engine/target/kyuubi-spark-sql-engine_${scala_version}-${VERSION}.jar" "$DISTDIR/externals/engines/spark/"
 done
 
@@ -372,11 +356,6 @@ for SPARK_EXTENSION_VERSION in ${SPARK_EXTENSION_VERSIONS[@]}; do
   fi
 done
 
-if [[ "$ENABLE_WEBUI" == "true" ]]; then
-  # Copy web ui dist
-  cp -r "$KYUUBI_HOME/kyuubi-server/web-ui/dist" "$DISTDIR/web-ui/"
-fi
-
 if [[ "$FLINK_PROVIDED" != "true" ]]; then
   # Copy flink binary dist
   FLINK_BUILTIN="$(find "$KYUUBI_HOME/externals/kyuubi-download/target" -name 'flink-*' -type d)"
@@ -395,11 +374,20 @@ if [[ "$HIVE_PROVIDED" != "true" ]]; then
   cp -r "$HIVE_BUILTIN" "$DISTDIR/externals/"
 fi
 
-# Copy license files
-if [[ -f $"$KYUUBI_HOME/LICENSE-binary" ]]; then
+# Copy license files.
+# The -binary variants only exist in an Apache release build. This fork does not carry them, and
+# without a fallback the distribution ends up with no LICENSE and no NOTICE at all, which makes
+# `docker/Dockerfile` fail on its `COPY LICENSE NOTICE RELEASE` line.
+if [[ -f "$KYUUBI_HOME/LICENSE-binary" ]]; then
   cp "$KYUUBI_HOME/LICENSE-binary" "$DISTDIR/LICENSE"
   cp -r "$KYUUBI_HOME/licenses-binary" "$DISTDIR/licenses"
   cp "$KYUUBI_HOME/NOTICE-binary" "$DISTDIR/NOTICE"
+else
+  cp "$KYUUBI_HOME/LICENSE" "$DISTDIR/LICENSE"
+  cp "$KYUUBI_HOME/NOTICE" "$DISTDIR/NOTICE"
+  if [[ -d "$KYUUBI_HOME/licenses" ]]; then
+    cp -r "$KYUUBI_HOME/licenses" "$DISTDIR/licenses"
+  fi
 fi
 
 cp -r "$KYUUBI_HOME/bin" "$DISTDIR"

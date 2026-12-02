@@ -1,5 +1,11 @@
 # Task: build & ship the Spark engine image — %pip magic + Python 3.11 + baked libraries
 
+> **Historical plan, not current build instructions.** As of 2026-11-19 the standalone Spark
+> runtime contract is Python **3.10**, built with `Dockerfile.spark-py310`. The Python 3.11
+> commands and package pins below describe the original proposal, not a validated Python 3.10
+> environment. Use [the current Spark image guide](../../spark-image-python.md), which also
+> records that scientific-package installation is disabled pending a dependency audit.
+
 ## 0. Context & resolved facts (read first — these are VERIFIED, do not re-check)
 
 - Repo: `https://github.com/J3rryTran/kyuubi-custom.git`, branch `notebook`. Base Kyuubi 1.10.3.

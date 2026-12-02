@@ -22,7 +22,7 @@ import scala.reflect.io.File
 import org.apache.spark.sql.{DataFrame, SparkSession, SQLContext}
 import org.apache.spark.sql.catalyst.TableIdentifier
 import org.apache.spark.sql.catalyst.catalog.{CatalogStorageFormat, CatalogTable, CatalogTableType}
-import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan
+import org.apache.spark.sql.catalyst.plans.logical.{LogicalPlan, Project}
 import org.apache.spark.sql.sources.{BaseRelation, InsertableRelation, SchemaRelationProvider}
 import org.apache.spark.sql.types.{IntegerType, StringType, StructType}
 import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach}
@@ -983,7 +983,70 @@ abstract class PrivilegesBuilderSuite extends AnyFunSuite
   }
 
   test("Query: Literal") {
-    checkColumns(s"select 1 from $reusedTable", Nil)
+    val columns = spark.table(reusedTable).schema.fieldNames.toSeq
+    checkColumns(s"select 1 from $reusedTable", columns)
+  }
+
+  test("Query: column-free aggregates retain the referenced table") {
+    val columns = spark.table(reusedTable).schema.fieldNames.toSeq
+    val queries = Seq(
+      s"SELECT count(*) FROM $reusedTable",
+      s"SELECT count(1) FROM $reusedTable",
+      s"SELECT sum(1) FROM $reusedTable",
+      s"SELECT count(*) FROM (SELECT 1 FROM $reusedTable) t",
+      s"WITH t AS (SELECT 1 FROM $reusedTable) SELECT count(*) FROM t")
+    queries.foreach { query =>
+      val plan = sql(query).queryExecution.optimizedPlan
+      val (inputs, outputs, operationType) = PrivilegesBuilder.build(plan, spark)
+      assert(operationType === QUERY)
+      assert(outputs.isEmpty)
+      assert(inputs.size === 1, query)
+      val po = inputs.head
+      assertEqualsIgnoreCase(reusedDb)(po.dbname)
+      assertEqualsIgnoreCase(reusedTableShort)(po.objectName)
+      assert(po.columns.toSet === columns.toSet)
+      checkTableOwner(po)
+    }
+  }
+
+  test("Query: empty projection cannot hide a table from privilege extraction") {
+    val child = spark.table(reusedTable).queryExecution.analyzed
+    val plan = Project(Nil, child)
+    val (inputs, outputs, operationType) = PrivilegesBuilder.build(plan, spark)
+    assert(operationType === QUERY)
+    assert(outputs.isEmpty)
+    assert(inputs.size === 1)
+    assertEqualsIgnoreCase(reusedTableShort)(inputs.head.objectName)
+    assert(inputs.head.columns.toSet === child.output.map(_.name).toSet)
+  }
+
+  test("Query: column-free projections preserve predicate-only column access") {
+    checkColumns(s"SELECT count(*) FROM $reusedTable WHERE key > 1", Seq("key"))
+    checkColumns(s"SELECT 1 FROM $reusedTable WHERE key > 1", Seq("key"))
+    checkColumns(s"SELECT count(key) FROM $reusedTable", Seq("key"))
+  }
+
+  test("Query: a column-free join retains both input tables") {
+    val plan = sql(s"SELECT count(*) FROM $reusedTable l CROSS JOIN $reusedPartTable r")
+      .queryExecution.optimizedPlan
+    val (inputs, outputs, operationType) = PrivilegesBuilder.build(plan, spark)
+    assert(operationType === QUERY)
+    assert(outputs.isEmpty)
+    assert(inputs.size === 2)
+    val expected = Set(reusedTableShort, reusedPartTableShort)
+      .map(_.toLowerCase(java.util.Locale.ROOT))
+    assert(inputs.map(_.objectName.toLowerCase(java.util.Locale.ROOT)).toSet === expected)
+    assert(inputs.forall(_.columns.nonEmpty))
+  }
+
+  test("Query: constants without a table need no table privileges") {
+    Seq("SELECT 1", "SELECT count(*)").foreach { query =>
+      val (inputs, outputs, operationType) =
+        PrivilegesBuilder.build(sql(query).queryExecution.optimizedPlan, spark)
+      assert(operationType === QUERY)
+      assert(inputs.isEmpty)
+      assert(outputs.isEmpty)
+    }
   }
 
   test("Query: Function") {

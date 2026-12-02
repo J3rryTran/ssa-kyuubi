@@ -25,6 +25,8 @@ import org.apache.kyuubi.config.KyuubiConf.FrontendProtocols.FrontendProtocol
 import org.apache.kyuubi.ha.HighAvailabilityConf.{HA_ADDRESSES, HA_ZK_AUTH_TYPE}
 import org.apache.kyuubi.ha.client.AuthTypes
 import org.apache.kyuubi.server.KyuubiServer
+import org.apache.kyuubi.server.compute.ComputeConf.COMPUTE_SCHEMA_INIT
+import org.apache.kyuubi.server.metadata.jdbc.JDBCMetadataStoreConf.{METADATA_STORE_JDBC_DATABASE_TYPE, METADATA_STORE_JDBC_URL}
 import org.apache.kyuubi.service.AbstractFrontendService
 import org.apache.kyuubi.session.KyuubiSessionManager
 import org.apache.kyuubi.zookeeper.{EmbeddedZookeeper, ZookeeperConf}
@@ -53,6 +55,15 @@ trait WithKyuubiServer extends KyuubiFunSuite {
     zkServer.start()
     conf.set(HA_ADDRESSES, zkServer.getConnectString)
     conf.set(HA_ZK_AUTH_TYPE, AuthTypes.NONE.toString)
+
+    // Native compute needs durable tables even for a legacy client with no Profile ID.
+    // This is a single-process test fixture, not a production HA exception.
+    if (conf.get(METADATA_STORE_JDBC_DATABASE_TYPE) == "SQLITE") {
+      conf.setIfMissing(
+        METADATA_STORE_JDBC_URL,
+        s"jdbc:sqlite:${Utils.createTempDir()}/compute.db")
+    }
+    conf.setIfMissing(COMPUTE_SCHEMA_INIT, true)
 
     conf.set("spark.ui.enabled", "false")
     conf.setIfMissing("spark.sql.catalogImplementation", "in-memory")

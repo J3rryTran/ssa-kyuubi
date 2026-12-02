@@ -19,8 +19,29 @@
 # This is a YAML-formatted file.
 # Declare variables to be passed into your templates.
 
+# Opt-in helper for managed workload APIs. Credentials remain in existing Secrets.
+managedCompute:
+  enabled: false
+  trustedRunnerUsers: []
+  jobTimeout: PT1H
+  jobHeartbeatTimeout: PT2M
+  bindingTtl: PT65M
+  attachReservationTtl: PT3M
+
 # Kyuubi server numbers
 replicaCount: 2
+
+# Helm wiring only. Reuses CUSTOM + the built-in JDBC provider; no new core config.
+# Disabled/missing preserves the existing authentication path.
+jdbcAuthentication:
+  enabled: false
+  url: ""
+  passwordSecret:
+    name: ""
+    key: password
+  # Explicit ["*"] allows any source; alternatively provide IPv4 CIDRs.
+  # Empty is invalid when enabled. NetworkPolicy is a separate layer.
+  proxyHosts: []
 
 # controls how Kyuubi server pods are created during initial scale up,
 # when replacing pods on nodes, or when scaling down.
@@ -74,7 +95,20 @@ rbac:
   rules:
     - apiGroups: [""]
       resources: ["pods"]
-      verbs: ["create", "list", "delete"]
+      verbs: ["create", "get", "list", "watch", "delete", "deletecollection"]
+    - apiGroups: [""]
+      resources: ["services"]
+      verbs: ["get", "list", "watch", "create", "patch", "delete"]
+    - apiGroups: [""]
+      resources: ["configmaps"]
+      verbs: ["get", "create", "patch", "delete"]
+    - apiGroups: [""]
+      resources: ["secrets"]
+      verbs: ["get", "create", "patch", "delete"]
+    # Spark driver cleanup deletes app-labelled PVCs as a collection.
+    - apiGroups: [""]
+      resources: ["persistentvolumeclaims"]
+      verbs: ["deletecollection"]
 
 server:
   # Thrift Binary protocol (HiveServer2 compatible)
@@ -162,6 +196,13 @@ kyuubiConf:
   # The value (templated string) is used for kyuubi-defaults.conf file
   # See https://kyuubi.readthedocs.io/en/master/configuration/settings.html#kyuubi-configurations for more details
   kyuubiDefaults: ~
+  # Appended after kyuubiDefaults. Prefer one complete smoke-test values file.
+  extraDefaults: ~
+  # Optional native memory defaults/overhead/suggestions; ON/OFF do not require this file.
+  # Use --set-file kyuubiConf.engineProfileRuntime=/private/path/engine-profile-runtime.json.
+  # No Gateway pilot RAM caps. Legacy max* limits and image attestation fields are ignored.
+  # Rendered literally (not tpl) into the existing conf ConfigMap; Gateway validates defaults.
+  engineProfileRuntime: ""
   #  kyuubiDefaults: |
   #    kyuubi.authentication=NONE
   #    kyuubi.frontend.bind.host=10.0.0.1
@@ -174,6 +215,12 @@ kyuubiConf:
   # The value (templated string) is used for log4j2.xml file
   # See example at conf/log4j2.xml.template https://kyuubi.readthedocs.io/en/master/configuration/settings.html#logging for more details
   log4j2: ~
+
+# Hadoop configuration for the Kyuubi JVM (S3A Engine Profile store).
+# Credentials belong in Kubernetes Secrets referenced through env/envFrom.
+hadoopConfDir: /opt/hadoop/conf
+hadoopConf:
+  coreSite: ""
 
 # $SPARK_CONF_DIR directory
 sparkConfDir: /opt/spark/conf
@@ -191,6 +238,9 @@ sparkConf:
   # The value (templated string) is used for spark-defaults.conf file
   # See example at https://github.com/apache/spark/blob/master/conf/spark-defaults.conf.template and Spark documentation for more details
   sparkDefaults: ~
+  # Optional templated properties appended after sparkDefaults, without replacing it.
+  # Useful for a small test overlay while preserving catalog/Ranger/image settings.
+  extraDefaults: ~
   #  sparkDefaults: |
   #    spark.submit.deployMode=cluster
   #    spark.kubernetes.container.image=apache/spark:3.5.0
@@ -224,6 +274,14 @@ args: ~
 env: []
 # Environment variables from ConfigMaps and Secrets (templated)
 envFrom: []
+
+# Opt-in local LDAP demo isolation. Not enabled by the default chart.
+ldapDemo:
+  enabled: false
+  notebookRelease: notebook-standalone
+  proxySourceCIDR: ""
+  # Extra exact CIDRs only for approved local CLI entry paths; empty by default.
+  proxyAdditionalCIDRs: []
 
 # Additional volumes for Kyuubi pod (templated)
 volumes: []

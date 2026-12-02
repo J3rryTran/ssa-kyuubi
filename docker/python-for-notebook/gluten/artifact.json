@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "runtimeId": "gluten-velox-1.6.0-spark3.5.5-py310-bookworm-amd64",
+  "presetVersion": "gluten-velox-poc-v1",
+  "fileName": "gluten-velox-bundle-spark3.5_2.12-linux_amd64-1.6.0.jar",
+  "url": "https://media.githubusercontent.com/media/J3rryTran/ssa-kyuubi/611137c5eecfb744522795d2761034513fe16eb5/spark/spark-3.5.5-bin-hadoop3/jars/gluten-velox-bundle-spark3.5_2.12-linux_amd64-1.6.0.jar",
+  "repositoryCommit": "611137c5eecfb744522795d2761034513fe16eb5",
+  "sha256": "3f82f85b450225494a8dc16c73326706d8beae5623a26c43b4a2a3301860c421",
+  "size": 111524466,
+  "glutenVersion": "1.6.0",
+  "glutenRevision": "89718982ff3731446bbdb0882d1d4184158952b8",
+  "veloxRevision": "f247a8e922c4802fd9b9cf7a626421bff9b803fd",
+  "sparkVersion": "3.5.5",
+  "hadoopVersion": "3.3.4",
+  "scalaBinaryVersion": "2.12",
+  "javaMajor": 17,
+  "pythonMinor": "3.10",
+  "architecture": "x86_64",
+  "osId": "debian",
+  "osVersion": "12",
+  "baseImage": "python:3.10-slim-bookworm@sha256:5be5aaecb962a41567bc8041f1e9e3432cb085b037fe057f9a562630b2e4b370"
+}

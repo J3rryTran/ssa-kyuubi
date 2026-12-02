@@ -31,17 +31,52 @@ import com.nimbusds.jose.jwk.source.{JWKSource, JWKSourceBuilder}
 import com.nimbusds.jose.proc.{JWSVerificationKeySelector, SecurityContext}
 import com.nimbusds.jose.util.DefaultResourceRetriever
 import com.nimbusds.jwt.JWTClaimsSet
-import com.nimbusds.jwt.proc.{ConfigurableJWTProcessor, DefaultJWTProcessor}
+import com.nimbusds.jwt.proc.{BadJWTException, ConfigurableJWTProcessor, DefaultJWTClaimsVerifier, DefaultJWTProcessor}
 
 import org.apache.kyuubi.Logging
-import org.apache.kyuubi.auth.oidc.JwtTokenAuthenticationProvider._
 import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.service.authentication.{TokenAuthenticationProvider, TokenCredential}
 
+/**
+ * A server-side [[TokenAuthenticationProvider]] that validates OAuth2 / OIDC access-token JWTs
+ * (e.g. issued by Keycloak) against the provider's published JWKS.
+ *
+ * It is provider-independent and wired via `kyuubi.authentication.custom.bearer.class`. Validation
+ * covers signature (allow-listed algorithms only, `alg=none` rejected), `iss`, `aud`, `exp`,
+ * `nbf`, `iat`, and the JOSE `typ` header (Nimbus defaults to `JWT` or an absent header).
+ * On success, the configured username claim (default `preferred_username`) is the session user.
+ *
+ * Configuration keys (read raw from [[KyuubiConf]], so Kyuubi core is untouched):
+ *  - `kyuubi.authentication.jwt.issuer` (required) the OIDC issuer
+ *  - `kyuubi.authentication.jwt.audience` (required) accepted audience(s), comma-separated
+ *  - `kyuubi.authentication.jwt.jwks.url` (optional) JWKS URL; else discovered from the issuer
+ *  - `kyuubi.authentication.jwt.username.claim` (default `preferred_username`)
+ *  - `kyuubi.authentication.jwt.allowed.algorithms` (default `RS256`, comma-separated)
+ *  - `kyuubi.authentication.jwt.expected.typ` (optional) overrides the Nimbus JOSE `typ` policy
+ *  - `kyuubi.authentication.jwt.allowed.azp` (optional) allowed authorized party (`azp`),
+ *    comma-separated
+ *  - `kyuubi.authentication.jwt.clock.skew.seconds` (default `30`)
+ *  - `kyuubi.authentication.jwt.connect.timeout.ms` (default `5000`)
+ *  - `kyuubi.authentication.jwt.read.timeout.ms` (default `5000`)
+ *
+ * The audience is always taken from config (typically the client id), never the realm name.
+ */
 class JwtTokenAuthenticationProvider(conf: KyuubiConf)
   extends TokenAuthenticationProvider with Logging {
 
-  private val issuer: String = required(conf, ISSUER)
+  import JwtTokenAuthenticationProvider._
+
+  private val rawIssuer: String = required(conf, ISSUER)
+  val issuers: Set[String] = {
+    val parsed = JwtIssuers.parse(rawIssuer)
+    if (parsed.isEmpty) {
+      throw new IllegalArgumentException(s"$ISSUER must contain at least one valid issuer")
+    }
+    parsed
+  }
+  private val primaryIssuer: String =
+    rawIssuer.split(",").map(JwtIssuers.normalize).find(_.nonEmpty).get
+
   private val audiences: Set[String] = {
     val aud = required(conf, AUDIENCE)
     aud.split(",").map(_.trim).filter(_.nonEmpty).toSet
@@ -52,8 +87,14 @@ class JwtTokenAuthenticationProvider(conf: KyuubiConf)
     val raw = conf.getOption(ALLOWED_ALGORITHMS).map(_.trim).filter(_.nonEmpty).getOrElse("RS256")
     raw.split(",").map(_.trim).filter(_.nonEmpty).map(JWSAlgorithm.parse).toSet
   }
+  /**
+   * Required JOSE `typ`. Unset, empty or whitespace retains Nimbus defaults: `JWT` or an
+   * absent header. Set it explicitly to `JWT` or `at+jwt` to require that exact type.
+   */
   private val expectedTyp: Option[String] =
     conf.getOption(EXPECTED_TYP).map(_.trim).filter(_.nonEmpty)
+  private val allowedAzp: Set[String] = conf.getOption(ALLOWED_AZP)
+    .map(_.split(",").map(_.trim).filter(_.nonEmpty).toSet).getOrElse(Set.empty)
   private val clockSkewSeconds: Int =
     conf.getOption(CLOCK_SKEW_SECONDS).map(_.trim.toInt).getOrElse(30)
   private val connectTimeoutMs: Int =
@@ -68,9 +109,11 @@ class JwtTokenAuthenticationProvider(conf: KyuubiConf)
 
   private val jwtProcessor: ConfigurableJWTProcessor[SecurityContext] = buildProcessor()
 
-  info(s"Initialized JWT authentication: issuer=$issuer, jwksUrl=$jwksUrl, " +
+  info(s"Initialized JWT authentication: issuers=${issuers.mkString(",")}, jwksUrl=$jwksUrl, " +
     s"audience=${audiences.mkString(",")}, usernameClaim=$usernameClaim, " +
-    s"allowedAlgorithms=${allowedAlgorithms.map(_.getName).mkString(",")}")
+    s"allowedAlgorithms=${allowedAlgorithms.map(_.getName).mkString(",")}, " +
+    s"expectedTyp=${expectedTyp.getOrElse("<Nimbus default: JWT or absent>")}, " +
+    s"allowedAzp=${if (allowedAzp.isEmpty) "<any>" else allowedAzp.mkString(",")}")
 
   override def authenticate(credential: TokenCredential): Principal = {
     val token = credential.token
@@ -84,9 +127,19 @@ class JwtTokenAuthenticationProvider(conf: KyuubiConf)
         case e: ParseException =>
           throw new AuthenticationException("Malformed JWT: " + e.getMessage)
         case e: Exception =>
+          // BadJOSEException (bad signature / claims), JOSEException (crypto), etc.
           throw new AuthenticationException("JWT validation failed: " + e.getMessage)
       }
 
+    if (allowedAzp.nonEmpty) {
+      val azp = claims.getStringClaim("azp")
+      if (azp == null || !allowedAzp.contains(azp)) {
+        throw new AuthenticationException(
+          s"JWT 'azp' '${Option(azp).getOrElse("<missing>")}' is not an allowed authorized party")
+      }
+    }
+
+    // Manual issued-at sanity: reject tokens issued in the future (beyond the allowed skew).
     val iat: Date = claims.getIssueTime
     if (iat != null && iat.getTime > System.currentTimeMillis() + clockSkewSeconds * 1000L) {
       throw new AuthenticationException("JWT 'iat' is in the future")
@@ -101,7 +154,7 @@ class JwtTokenAuthenticationProvider(conf: KyuubiConf)
   }
 
   private def discoverJwksUri(): String = {
-    val base = if (issuer.endsWith("/")) issuer.dropRight(1) else issuer
+    val base = primaryIssuer
     val discoveryUrl = base + "/.well-known/openid-configuration"
     try {
       val content = resourceRetriever.retrieveResource(new URL(discoveryUrl)).getContent
@@ -133,9 +186,10 @@ class JwtTokenAuthenticationProvider(conf: KyuubiConf)
           new JOSEObjectType(typ)))
     }
 
-    val exactMatch = new JWTClaimsSet.Builder().issuer(issuer).build()
-    val required = Set("exp", "iat").asJava
-    val verifier = new com.nimbusds.jwt.proc.DefaultJWTClaimsVerifier[SecurityContext](
+    val exactMatch = new JWTClaimsSet.Builder().build()
+    val required = Set("exp", "iat", "iss").asJava
+    val verifier = new MultiIssuerJWTClaimsVerifier[SecurityContext](
+      issuers,
       audiences.asJava,
       exactMatch,
       required,
@@ -143,6 +197,55 @@ class JwtTokenAuthenticationProvider(conf: KyuubiConf)
     verifier.setMaxClockSkew(clockSkewSeconds)
     processor.setJWTClaimsSetVerifier(verifier)
     processor
+  }
+}
+
+class MultiIssuerJWTClaimsVerifier[C <: SecurityContext](
+    val acceptedIssuers: Set[String],
+    exactMatchAudience: java.util.Set[String],
+    exactMatchClaims: JWTClaimsSet,
+    requiredClaims: java.util.Set[String],
+    prohibitedClaims: java.util.Set[String])
+  extends DefaultJWTClaimsVerifier[C](
+    exactMatchAudience,
+    exactMatchClaims,
+    requiredClaims,
+    prohibitedClaims)
+  with Logging {
+
+  @throws[BadJWTException]
+  override def verify(claimsSet: JWTClaimsSet, context: C): Unit = {
+    super.verify(claimsSet, context)
+    val tokenIssuer = claimsSet.getIssuer
+    if (tokenIssuer == null || tokenIssuer.trim.isEmpty) {
+      throw new BadJWTException("Missing 'iss' claim in JWT")
+    }
+    val normalizedTokenIssuer = JwtIssuers.normalize(tokenIssuer)
+    if (!acceptedIssuers.contains(normalizedTokenIssuer)) {
+      warn(s"JWT issuer '$tokenIssuer' not in accepted issuers [${acceptedIssuers.mkString(", ")}]")
+      throw new BadJWTException(s"JWT issuer '$tokenIssuer' not in accepted issuers")
+    }
+  }
+}
+
+object JwtIssuers {
+
+  def normalize(iss: String): String = {
+    if (iss == null) ""
+    else {
+      val trimmed = iss.trim
+      if (trimmed.endsWith("/")) trimmed.dropRight(1) else trimmed
+    }
+  }
+
+  def parse(raw: String): Set[String] = {
+    if (raw == null) Set.empty
+    else {
+      raw.split(",")
+        .map(normalize)
+        .filter(_.nonEmpty)
+        .toSet
+    }
   }
 }
 
@@ -154,6 +257,7 @@ object JwtTokenAuthenticationProvider {
   val USERNAME_CLAIM: String = PREFIX + "username.claim"
   val ALLOWED_ALGORITHMS: String = PREFIX + "allowed.algorithms"
   val EXPECTED_TYP: String = PREFIX + "expected.typ"
+  val ALLOWED_AZP: String = PREFIX + "allowed.azp"
   val CLOCK_SKEW_SECONDS: String = PREFIX + "clock.skew.seconds"
   val CONNECT_TIMEOUT_MS: String = PREFIX + "connect.timeout.ms"
   val READ_TIMEOUT_MS: String = PREFIX + "read.timeout.ms"

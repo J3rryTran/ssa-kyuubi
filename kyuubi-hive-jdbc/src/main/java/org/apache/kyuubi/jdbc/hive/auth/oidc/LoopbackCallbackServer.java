@@ -24,11 +24,18 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.TimeUnit;
 
+/**
+ * A one-shot loopback HTTP listener that captures the OAuth2 Authorization Code redirect, following
+ * RFC 8252 (OAuth for Native Apps). It binds to {@code 127.0.0.1} on an ephemeral (or fixed) port,
+ * serves exactly one {@code /callback} request, and hands back the {@code code} after verifying the
+ * {@code state}.
+ */
 public class LoopbackCallbackServer implements AutoCloseable {
 
   private static final String CALLBACK_PATH = "/callback";
@@ -62,6 +69,8 @@ public class LoopbackCallbackServer implements AutoCloseable {
   }
 
   /**
+   * Block until the redirect arrives (or the timeout elapses) and return the authorization code.
+   *
    * @throws OidcAuthException on timeout, a mismatched {@code state}, or an OAuth error redirect
    */
   public String awaitCode(long timeout, TimeUnit unit) {
@@ -90,11 +99,17 @@ public class LoopbackCallbackServer implements AutoCloseable {
     String body;
     Object outcome;
     String error = params.get("error");
+    String got = params.get("state");
+    boolean stateOk =
+        got != null
+            && MessageDigest.isEqual(
+                expectedState.getBytes(StandardCharsets.UTF_8),
+                got.getBytes(StandardCharsets.UTF_8));
     if (error != null) {
       String desc = params.getOrDefault("error_description", "");
       outcome = new OidcAuthException("Authorization failed: " + error + " " + desc);
       body = page("Sign-in failed", "You can close this tab and return to your SQL client.");
-    } else if (!expectedState.equals(params.get("state"))) {
+    } else if (!stateOk) {
       outcome = new OidcAuthException("Authorization callback state mismatch (possible CSRF)");
       body = page("Sign-in failed", "State mismatch. You can close this tab.");
     } else if (params.get("code") == null) {
@@ -111,6 +126,7 @@ public class LoopbackCallbackServer implements AutoCloseable {
     try (OutputStream os = exchange.getResponseBody()) {
       os.write(bytes);
     }
+    // Hand the outcome to awaitCode(); ignore if nobody is waiting (duplicate hit).
     result.offer(outcome);
   }
 

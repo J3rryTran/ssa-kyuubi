@@ -56,6 +56,7 @@ private[v1] class SessionsResource extends ApiRequestContext with Logging {
   @GET
   def sessions(): Seq[SessionData] = {
     sessionManager.allSessions()
+      .filter(session => ComputeSessionAccess.visible(fe, session))
       .map(session => ApiUtils.sessionData(session.asInstanceOf[KyuubiSession])).toSeq
   }
 
@@ -68,6 +69,7 @@ private[v1] class SessionsResource extends ApiRequestContext with Logging {
   @GET
   @Path("{sessionHandle}")
   def sessionInfo(@PathParam("sessionHandle") sessionHandleStr: String): dto.KyuubiSessionEvent = {
+    ComputeSessionAccess.session(fe, sessionHandleStr)
     try {
       ApiUtils.sessionEvent(sessionManager.getSession(sessionHandleStr).asInstanceOf[KyuubiSession])
     } catch {
@@ -89,6 +91,7 @@ private[v1] class SessionsResource extends ApiRequestContext with Logging {
   def getInfo(
       @PathParam("sessionHandle") sessionHandleStr: String,
       @PathParam("infoType") infoType: Int): InfoDetail = {
+    ComputeSessionAccess.session(fe, sessionHandleStr)
     try {
       val info = TGetInfoType.findByValue(infoType)
       val infoValue = fe.be.getInfo(sessionHandleStr, info)
@@ -109,7 +112,9 @@ private[v1] class SessionsResource extends ApiRequestContext with Logging {
   @GET
   @Path("count")
   def sessionCount(): SessionOpenCount = {
-    new SessionOpenCount(sessionManager.getActiveUserSessionCount)
+    val count = sessionManager.allSessions().count(session =>
+      ComputeSessionAccess.visible(fe, session))
+    new SessionOpenCount(count)
   }
 
   @ApiResponse(
@@ -133,14 +138,19 @@ private[v1] class SessionsResource extends ApiRequestContext with Logging {
     description = "Open(create) a session")
   @POST
   def openSession(request: SessionOpenRequest): dto.SessionHandle = {
-    val userName = fe.getSessionUser(request.getConfigs.asScala.toMap)
+    if (request == null) {
+      throw new BadRequestException("A session request is required")
+    }
+    val configs = Option(request.getConfigs).map(_.asScala.toMap).getOrElse(Map.empty)
+    val userName = fe.getSessionUser(configs)
     val ipAddress = fe.getIpAddress
-    val handle = fe.be.openSession(
+    val handle = fe.serverable.openFrontendSession(
       SessionsResource.SESSION_PROTOCOL_VERSION,
+      fe.getRealUser(),
       userName,
       "",
       ipAddress,
-      (request.getConfigs.asScala ++ Map(
+      (configs ++ Map(
         KYUUBI_CLIENT_IP_KEY -> ipAddress,
         KYUUBI_SERVER_IP_KEY -> fe.host,
         KYUUBI_SESSION_CONNECTION_URL_KEY -> fe.connectionUrl,
@@ -155,6 +165,7 @@ private[v1] class SessionsResource extends ApiRequestContext with Logging {
   @DELETE
   @Path("{sessionHandle}")
   def closeSession(@PathParam("sessionHandle") sessionHandleStr: String): Response = {
+    ComputeSessionAccess.session(fe, sessionHandleStr)
     info(s"Received request of closing $sessionHandleStr")
     fe.be.closeSession(sessionHandleStr)
     Response.ok().build()
@@ -171,11 +182,14 @@ private[v1] class SessionsResource extends ApiRequestContext with Logging {
   def executeStatement(
       @PathParam("sessionHandle") sessionHandleStr: String,
       request: StatementRequest): OperationHandle = {
+    ComputeSessionAccess.session(fe, sessionHandleStr)
+    val overlay = Option(request.getConfOverlay).map(_.asScala.toMap).getOrElse(Map.empty)
+    ComputeSessionAccess.overlay(fe, sessionHandleStr, overlay)
     try {
       fe.be.executeStatement(
         sessionHandleStr,
         request.getStatement,
-        request.getConfOverlay.asScala.toMap,
+        overlay,
         request.isRunAsync,
         request.getQueryTimeout)
     } catch {
@@ -194,6 +208,7 @@ private[v1] class SessionsResource extends ApiRequestContext with Logging {
   @POST
   @Path("{sessionHandle}/operations/typeInfo")
   def getTypeInfo(@PathParam("sessionHandle") sessionHandleStr: String): OperationHandle = {
+    ComputeSessionAccess.session(fe, sessionHandleStr)
     try {
       fe.be.getTypeInfo(sessionHandleStr)
     } catch {
@@ -212,6 +227,7 @@ private[v1] class SessionsResource extends ApiRequestContext with Logging {
   @POST
   @Path("{sessionHandle}/operations/catalogs")
   def getCatalogs(@PathParam("sessionHandle") sessionHandleStr: String): OperationHandle = {
+    ComputeSessionAccess.session(fe, sessionHandleStr)
     try {
       fe.be.getCatalogs(sessionHandleStr)
     } catch {
@@ -232,6 +248,7 @@ private[v1] class SessionsResource extends ApiRequestContext with Logging {
   def getSchemas(
       @PathParam("sessionHandle") sessionHandleStr: String,
       request: GetSchemasRequest): OperationHandle = {
+    ComputeSessionAccess.session(fe, sessionHandleStr)
     try {
       val operationHandle = fe.be.getSchemas(
         sessionHandleStr,
@@ -256,6 +273,7 @@ private[v1] class SessionsResource extends ApiRequestContext with Logging {
   def getTables(
       @PathParam("sessionHandle") sessionHandleStr: String,
       request: GetTablesRequest): OperationHandle = {
+    ComputeSessionAccess.session(fe, sessionHandleStr)
     try {
       fe.be.getTables(
         sessionHandleStr,
@@ -279,6 +297,7 @@ private[v1] class SessionsResource extends ApiRequestContext with Logging {
   @POST
   @Path("{sessionHandle}/operations/tableTypes")
   def getTableTypes(@PathParam("sessionHandle") sessionHandleStr: String): OperationHandle = {
+    ComputeSessionAccess.session(fe, sessionHandleStr)
     try {
       fe.be.getTableTypes(sessionHandleStr)
     } catch {
@@ -299,6 +318,7 @@ private[v1] class SessionsResource extends ApiRequestContext with Logging {
   def getColumns(
       @PathParam("sessionHandle") sessionHandleStr: String,
       request: GetColumnsRequest): OperationHandle = {
+    ComputeSessionAccess.session(fe, sessionHandleStr)
     try {
       fe.be.getColumns(
         sessionHandleStr,
@@ -324,6 +344,7 @@ private[v1] class SessionsResource extends ApiRequestContext with Logging {
   def getFunctions(
       @PathParam("sessionHandle") sessionHandleStr: String,
       request: GetFunctionsRequest): OperationHandle = {
+    ComputeSessionAccess.session(fe, sessionHandleStr)
     try {
       fe.be.getFunctions(
         sessionHandleStr,
@@ -348,6 +369,7 @@ private[v1] class SessionsResource extends ApiRequestContext with Logging {
   def getPrimaryKeys(
       @PathParam("sessionHandle") sessionHandleStr: String,
       request: GetPrimaryKeysRequest): OperationHandle = {
+    ComputeSessionAccess.session(fe, sessionHandleStr)
     try {
       fe.be.getPrimaryKeys(
         sessionHandleStr,
@@ -372,6 +394,7 @@ private[v1] class SessionsResource extends ApiRequestContext with Logging {
   def getCrossReference(
       @PathParam("sessionHandle") sessionHandleStr: String,
       request: GetCrossReferenceRequest): OperationHandle = {
+    ComputeSessionAccess.session(fe, sessionHandleStr)
     try {
       fe.be.getCrossReference(
         sessionHandleStr,
@@ -399,6 +422,7 @@ private[v1] class SessionsResource extends ApiRequestContext with Logging {
   @GET
   @Path("{sessionHandle}/operations")
   def getOperation(@PathParam("sessionHandle") sessionHandleStr: String): Seq[OperationData] = {
+    ComputeSessionAccess.session(fe, sessionHandleStr)
     try {
       fe.be.sessionManager.operationManager.allOperations().map { operation =>
         if (StringUtils.equalsIgnoreCase(
