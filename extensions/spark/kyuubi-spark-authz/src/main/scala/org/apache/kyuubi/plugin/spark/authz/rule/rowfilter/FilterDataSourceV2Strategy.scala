@@ -16,30 +16,55 @@
  */
 package org.apache.kyuubi.plugin.spark.authz.rule.rowfilter
 
+import scala.util.control.NonFatal
+
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.plans.logical.{LogicalPlan, Project}
 import org.apache.spark.sql.execution.SparkPlan
 import org.apache.spark.sql.execution.SparkStrategy
 
+import org.apache.kyuubi.plugin.spark.authz.serde.{lookupExtractor, CatalogPluginCatalogExtractor}
+import org.apache.kyuubi.util.reflect.ReflectUtils.invokeAs
+
 case class FilterDataSourceV2Strategy(spark: SparkSession) extends SparkStrategy {
-  private def currentCatalog: Option[String] = CatalogResolver.currentCatalog(spark)
+  private def catalogOf(showPlan: LogicalPlan): Option[String] =
+    FilterDataSourceV2Strategy.namespaceCatalog(showPlan)
+      .orElse(CatalogResolver.currentCatalog(spark))
 
   override def apply(plan: LogicalPlan): Seq[SparkPlan] = plan match {
     // For Spark 3.1 and below, `ColumnPruning` rule will set `ObjectFilterPlaceHolder#child` to
     // `Project`
     case ObjectFilterPlaceHolder(Project(_, child)) if child.nodeName == "ShowNamespaces" =>
       spark.sessionState.planner.plan(child)
-        .map(FilteredShowNamespaceExec(_, spark.sparkContext, currentCatalog)).toSeq
+        .map(FilteredShowNamespaceExec(_, spark.sparkContext, catalogOf(child))).toSeq
 
     // For Spark 3.2 and above
     case ObjectFilterPlaceHolder(child) if child.nodeName == "ShowNamespaces" =>
       spark.sessionState.planner.plan(child)
-        .map(FilteredShowNamespaceExec(_, spark.sparkContext, currentCatalog)).toSeq
+        .map(FilteredShowNamespaceExec(_, spark.sparkContext, catalogOf(child))).toSeq
 
     case ObjectFilterPlaceHolder(child) if child.nodeName == "ShowTables" =>
       spark.sessionState.planner.plan(child)
-        .map(FilteredShowTablesExec(_, spark.sparkContext, currentCatalog)).toSeq
+        .map(FilteredShowTablesExec(_, spark.sparkContext, catalogOf(child))).toSeq
 
     case _ => Nil
+  }
+}
+
+object FilterDataSourceV2Strategy {
+
+  /**
+   * The catalog a `ShowTables`/`ShowNamespaces` plan lists objects from, i.e. the catalog of its
+   * resolved `namespace` (`ResolvedNamespace.catalog`). This is not necessarily the session's
+   * current catalog, e.g. `SHOW TABLES IN other_catalog.db`.
+   */
+  private[authz] def namespaceCatalog(showPlan: LogicalPlan): Option[String] = {
+    try {
+      val namespace = invokeAs[AnyRef](showPlan, "namespace")
+      val catalog = invokeAs[AnyRef](namespace, "catalog")
+      lookupExtractor[CatalogPluginCatalogExtractor].apply(catalog).filter(_.nonEmpty)
+    } catch {
+      case NonFatal(_) => None
+    }
   }
 }

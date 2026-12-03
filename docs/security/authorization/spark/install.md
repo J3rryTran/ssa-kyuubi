@@ -164,8 +164,10 @@ spark.kyuubi.authz.ranger.starrocks.default.catalog=default_catalog
 spark.kyuubi.authz.ranger.starrocks.catalog.mapping=iceberg_prod=lakehouse,spark_catalog=default_catalog
 ```
 
-The default catalog is used only when Spark cannot supply a catalog. A named catalog that is not
-present in `catalog.mapping` is passed to Ranger unchanged.
+The default catalog is used when Spark cannot supply a catalog, and for Spark's session catalog
+`spark_catalog` unless `catalog.mapping` maps it explicitly, so that v1 tables (which carry no
+catalog) and v2 plans over the session catalog resolve to the same StarRocks catalog. Any other
+named catalog that is not present in `catalog.mapping` is passed to Ranger unchanged.
 
 Create `ranger-starrocks-security.xml` in `$SPARK_HOME/conf`. It uses the same settings as
 `ranger-spark-security.xml`, under the `ranger.plugin.starrocks` namespace:

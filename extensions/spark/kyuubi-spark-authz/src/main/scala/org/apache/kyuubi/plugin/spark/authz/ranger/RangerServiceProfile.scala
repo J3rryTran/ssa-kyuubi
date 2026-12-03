@@ -61,6 +61,9 @@ object RangerServiceProfile {
 
   val DEFAULT_CATALOG = "default_catalog"
 
+  /** Spark's built-in session catalog name, `CatalogManager.SESSION_CATALOG_NAME`. */
+  val SPARK_SESSION_CATALOG = "spark_catalog"
+
   def apply(conf: SparkConf): RangerServiceProfile = {
     conf.get(SERVICE_TYPE_KEY, "spark").trim.toLowerCase(Locale.ROOT) match {
       case "spark" => SparkRangerServiceProfile
@@ -136,9 +139,17 @@ case class StarRocksRangerServiceProfile(
   override val serviceType: String = "starrocks"
   override val appId: String = "starrocks"
 
+  /**
+   * Resolves the StarRocks catalog for a Spark catalog: an explicit `catalog.mapping` entry wins;
+   * otherwise Spark's session catalog (`spark_catalog`) and an absent catalog both resolve to
+   * `defaultCatalog`, because v1 tables of the session catalog carry no catalog name while v2
+   * plans over the same catalog carry `spark_catalog`; any other catalog is passed unchanged.
+   */
   override def normalizeCatalog(catalog: Option[String]): Option[String] = {
     val source = catalog.map(_.trim).filter(_.nonEmpty)
-    Some(source.flatMap(catalogMapping.get).orElse(source).getOrElse(defaultCatalog))
+    val mapped = source.flatMap(catalogMapping.get)
+    val unmapped = source.filterNot(_ == RangerServiceProfile.SPARK_SESSION_CATALOG)
+    Some(mapped.orElse(unmapped).getOrElse(defaultCatalog))
   }
 
   private def unsupported(opType: OperationType.OperationType, detail: String): Nothing = {

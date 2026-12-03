@@ -62,7 +62,7 @@ case class FilteredShowTablesCommand(delegated: RunnableCommand)
       database,
       table,
       null,
-      catalog = CatalogResolver.currentCatalog(spark))
+      catalog = CatalogResolver.sessionCatalog)
     val accessType = if (isExtended) AccessType.SELECT else AccessType.USE
     val request = AccessRequest(resource, ugi, OperationType.SHOWTABLES, accessType)
     val result = SparkRangerAdminPlugin.isAccessAllowed(request)
@@ -106,7 +106,7 @@ case class FilteredShowFunctionsCommand(delegated: RunnableCommand)
     val (catalog, database, function) = if (items.length >= 3) {
       (Some(items.dropRight(2).mkString(".")), items(items.length - 2), items.last)
     } else {
-      (CatalogResolver.currentCatalog(spark), items(0), items(1))
+      (CatalogResolver.sessionCatalog, items(0), items(1))
     }
     val resource = AccessResource(
       ObjectType.FUNCTION,
@@ -142,7 +142,7 @@ case class FilteredShowColumnsCommand(delegated: RunnableCommand)
       r.getString(0),
       r.getString(1),
       r.getString(2),
-      catalog = CatalogResolver.currentCatalog(spark))
+      catalog = CatalogResolver.sessionCatalog)
     val request = AccessRequest(resource, ugi, OperationType.SHOWCOLUMNS, AccessType.USE)
     val result = SparkRangerAdminPlugin.isAccessAllowed(request)
     result != null && result.getIsAllowed

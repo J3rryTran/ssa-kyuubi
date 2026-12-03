@@ -77,6 +77,24 @@ class RangerServiceProfileSuite extends AnyFunSuite {
     }
   }
 
+  test("unmapped Spark session catalog falls back to the default StarRocks catalog") {
+    val unmapped = StarRocksRangerServiceProfile("default_catalog", Map("iceberg" -> "lakehouse"))
+    // v1 tables carry no catalog while v2 plans over the session catalog carry `spark_catalog`:
+    // both must resolve to the same StarRocks catalog
+    assert(unmapped.normalizeCatalog(None) === Some("default_catalog"))
+    assert(unmapped.normalizeCatalog(Some("spark_catalog")) === Some("default_catalog"))
+    assert(unmapped.normalizeCatalog(Some(" spark_catalog ")) === Some("default_catalog"))
+    assert(unmapped.normalizeCatalog(Some("iceberg")) === Some("lakehouse"))
+    assert(unmapped.normalizeCatalog(Some("unmapped")) === Some("unmapped"))
+
+    val table =
+      AccessResource.build(unmapped, TABLE, "db", "tbl", null, catalog = Some("spark_catalog"))
+    assert(table.getCatalog === "default_catalog")
+
+    // an explicit mapping of the session catalog still wins
+    assert(profile.normalizeCatalog(Some("spark_catalog")) === Some("lakehouse"))
+  }
+
   test("build native StarRocks resources") {
     val catalog = AccessResource.build(profile, CATALOG, null, null, null)
     assert(catalog.getCatalog === "default_catalog")

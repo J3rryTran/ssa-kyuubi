@@ -29,6 +29,7 @@ import org.apache.kyuubi.Utils
 import org.apache.kyuubi.plugin.spark.authz.AccessControlException
 import org.apache.kyuubi.plugin.spark.authz.RangerTestNamespace._
 import org.apache.kyuubi.plugin.spark.authz.RangerTestUsers._
+import org.apache.kyuubi.plugin.spark.authz.rule.rowfilter.FilterDataSourceV2Strategy
 import org.apache.kyuubi.plugin.spark.authz.util.AuthZUtils._
 import org.apache.kyuubi.tags.IcebergTest
 import org.apache.kyuubi.util.AssertionUtils._
@@ -428,6 +429,21 @@ class IcebergCatalogRangerSparkExtensionSuite extends RangerSparkExtensionSuite 
       interceptEndsWith[AccessControlException](doAs(someone, sql(callSetCurrentSnapshot)))(
         s"does not have [alter] privilege on [$namespace1/$tableName]")
       doAs(admin, sql(callSetCurrentSnapshot))
+    }
+  }
+
+  test("SHOW TABLES/NAMESPACES IN another catalog filter against the catalog in the statement") {
+    // the session stays on the session catalog while listing objects of `catalogV2`
+    doAs(admin, assert(sql("SELECT current_catalog()").head().getString(0) === "spark_catalog"))
+    Seq(s"SHOW TABLES IN $catalogV2.$namespace1", s"SHOW NAMESPACES IN $catalogV2").foreach {
+      statement =>
+        val showPlan = doAs(admin, sql(statement).queryExecution.analyzed).collectFirst {
+          case p if p.nodeName == "ShowTables" || p.nodeName == "ShowNamespaces" => p
+        }
+        assert(showPlan.isDefined, statement)
+        assert(
+          FilterDataSourceV2Strategy.namespaceCatalog(showPlan.get) === Some(catalogV2),
+          statement)
     }
   }
 }
