@@ -17,7 +17,8 @@
 
 
 ARG BASE_IMAGE=eclipse-temurin:8-jdk-focal
-# SPARK_HOME is deliberately not set here: the Helm chart provides it. JAVA_HOME comes from
+# SPARK_HOME and HADOOP_HOME (incl. native libs / LD_LIBRARY_PATH) are deliberately not set
+# here: the Helm chart provides them. JAVA_HOME comes from
 # BASE_IMAGE, or is /opt/java when docker-image-tool.sh is given a local JDK directory.
 FROM ${BASE_IMAGE}
 
@@ -63,11 +64,6 @@ RUN curl -fL -o ${KYUUBI_HOME}/jars/mysql-connector-j-8.3.0.jar \
       https://repo1.maven.org/maven2/com/mysql/mysql-connector-j/8.3.0/mysql-connector-j-8.3.0.jar && \
     ln -s ../../../jars/mysql-connector-j-8.3.0.jar \
       ${KYUUBI_HOME}/externals/engines/jdbc/mysql-connector-j-8.3.0.jar
-
-# Filled by docker-image-tool.sh -H; empty directory otherwise.
-ENV HADOOP_HOME=/opt/hadoop
-COPY hadoop-native ${HADOOP_HOME}/lib/native
-ENV LD_LIBRARY_PATH=${HADOOP_HOME}/lib/native${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}
 
 WORKDIR ${KYUUBI_HOME}
 RUN chown -R ${kyuubi_uid}:0 /opt/kyuubi \

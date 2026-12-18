@@ -75,21 +75,6 @@ function build {
   local KYUUBI_ROOT="$KYUUBI_HOME"
   local BUILD_ARGS=(${BUILD_PARAMS})
 
-  # Hadoop native
-  rm -rf "$KYUUBI_ROOT/hadoop-native"
-  mkdir -p "$KYUUBI_ROOT/hadoop-native"
-  if [[ -n "${HADOOP_NATIVE_DIR}" ]]; then
-    local HADOOP_NATIVE_SRC="${HADOOP_NATIVE_DIR}"
-    # Accept either a Hadoop home (e.g. /path/hadoop-3.3.4) or the lib/native dir itself.
-    if [[ -d "${HADOOP_NATIVE_SRC}/lib/native" ]]; then
-      HADOOP_NATIVE_SRC="${HADOOP_NATIVE_SRC}/lib/native"
-    fi
-    if [[ ! -d "${HADOOP_NATIVE_SRC}" ]] || ! ls "${HADOOP_NATIVE_SRC}"/* &>/dev/null; then
-      error "Cannot find Hadoop native libraries under ${HADOOP_NATIVE_DIR}"
-    fi
-    cp -r "${HADOOP_NATIVE_SRC}"/* "$KYUUBI_ROOT/hadoop-native/"
-  fi
-
   # Verify that the Docker image content directory is present
   if [ ! -d "$KYUUBI_ROOT/docker" ]; then
     error "Can't find Kyuubi docker context $KYUUBI_ROOT/docker, please check whether the binary package is complete."
@@ -170,9 +155,9 @@ Options:
                         be used separately for each build arg. BASE_IMAGE may also be a local JDK
                         directory: its contents are copied to /opt/java and JAVA_HOME=/opt/java is set,
                         on top of \$LOCAL_JDK_OS_IMAGE (default ubuntu:24.04).
-  -H                    Copy Hadoop native libraries into the image at /opt/hadoop/lib/native and set
-                        LD_LIBRARY_PATH accordingly. Accepts a Hadoop home (containing lib/native) or
-                        the native directory itself.
+
+Spark (SPARK_HOME) and Hadoop (HADOOP_HOME, native libraries) are not part of this image: the
+Helm chart provides them.
 
 Examples:
 
@@ -199,8 +184,7 @@ BASEDOCKERFILE=
 NOCACHEARG=
 BUILD_PARAMS=
 KYUUBI_UID=
-HADOOP_NATIVE_DIR=
-while getopts f:r:t:i:nb:u:H: option
+while getopts f:r:t:i:nb:u: option
 do
  case "${option}"
  in
@@ -211,14 +195,13 @@ do
  n) NOCACHEARG="--no-cache";;
  b) BUILD_PARAMS=${BUILD_PARAMS}" --build-arg "${OPTARG};;
  u) KYUUBI_UID=${OPTARG};;
- H) HADOOP_NATIVE_DIR=$(resolve_file ${OPTARG});;
  *) usage; exit 1;;
  esac
 done
 shift $((OPTIND - 1))
 
 # getopts stops at the first non-option argument, so anything left besides the command means
-# some options were silently skipped (e.g. an unsupported "-S /opt/spark" before "-b ...").
+# some options were silently skipped (e.g. a removed option such as "-S /opt/spark" before "-b ...").
 if [ $# -ne 1 ]; then
   error "Unexpected arguments: '$*'. Expected exactly one command (build) after the options, see $0 --help."
 fi

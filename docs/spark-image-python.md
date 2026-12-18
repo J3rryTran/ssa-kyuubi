@@ -106,14 +106,27 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover \
   -s docker/python-for-notebook/tests -p 'test_gluten_packaging.py' -v
 ```
 
+The Spark home starts from `/opt/spark` of the official image `apache/spark:3.5.5-java17-python3` (override with
+`-S <image>`); `spark/pom-spark-355.xml` then swaps the Hive 2.3.9 jars for Hive 3.1.3 and adds Gluten and the other
+extra jars. Only `/opt/spark` (and `entrypoint.sh`, `decom.sh`) is taken from that image, not its OS, Java or Python.
+`-s` below overrides it with a local Spark home. Hadoop (`/opt/hadoop`, incl. `lib/native`) is copied from the
+data-only Hadoop image built by `build/build-hadoop-image.sh -r <registry>` (default `<registry>/hadoop:3.3.4`,
+override with `-H <image>`). The Gluten tarball comes from `https://archive.apache.org/dist` via
+`spark/fetch-apache.sh` (parallel, resumable, sha512-verified, kept in a BuildKit cache). To assemble the Spark home
+locally from an unpacked Spark distribution:
+
+```bash
+build/apache-maven-3.9.11/bin/mvn -f spark/pom-spark-355.xml clean package \
+  -Dspark.dist.dir=/path/to/spark-3.5.5-bin-hadoop3   # -> spark/target/spark-home
+```
+
 Build a new Spark image without replacing an existing tag:
 
 ```bash
 export SPARK_TAG="3.5.5-py310-bookworm-$(date +%Y%m%d%H%M%S)"
 bash bin/build-spark-image.sh \
   -r localhost -i kyuubi-spark-engine -t "$SPARK_TAG" \
-  -s /root/kyuubi-custom/spark/spark-3.5.5-bin-hadoop3 \
-  -d /root/kyuubi-custom/hadoop/3.3.4/lib/native
+  -s /root/kyuubi-custom/spark/target/spark-home
 
 docker run --rm --network none \
   --entrypoint /bin/sh \

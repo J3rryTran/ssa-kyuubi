@@ -19,12 +19,12 @@ If specfic version spark, flink, and hive use:
 ./build/dist --tgz --web-ui --spark-provided --flink-provided --hive-provided -Dspark.version=3.5.5 -Dhive.version=3.1.3
 ```
 
-### 2. Build the Docker image
+### 2. Build the Kyuubi đocker image
 
 The following command creates:
 
 ```bash
-./dist/bin/docker-image-tool.sh -r <name_repo_docker> -i ssa-kyuubi -t <tag> -S /opt/spark -b BASE_IMAGE=eclipse-temurin:17-jdk-focal build
+./dist/bin/docker-image-tool.sh -r <name_repo_docker> -i ssa-kyuubi -t <tag> -b BASE_IMAGE=eclipse-temurin:17-jdk-focal build
 ```
 
 ## Test 
@@ -45,42 +45,19 @@ Options:
 - `-i`: Docker image name. Defaults to `kyuubi` if omitted.
 - `-t`: Docker image tag.
 - `-b KEY=VALUE`: Docker build argument. This option can be specified multiple times.
-- `-s <path>`: Copy a local Spark installation into the image and use it as `SPARK_HOME`.
-- `-S <path>`: Declare the Spark installation path inside the image without copying Spark. The base image must already contain Spark at this path.
-- `-H <path>`: Copy Hadoop native libraries (`libhadoop.so`, compression codecs) into the image at `/opt/hadoop/lib/native` and set `LD_LIBRARY_PATH` to it. Accepts a Hadoop home such as `/path/hadoop-3.3.4` (its `lib/native` is used) or the native directory itself. For Spark engines, also set `spark.driver.extraLibraryPath` / `spark.executor.extraLibraryPath` to `/opt/hadoop/lib/native` in `spark-defaults.conf`; in cluster mode the same path must exist inside the image used by driver/executor pods (`spark.kubernetes.container.image`).
 - `-n`: Build the image without using the Docker build cache.
-- `-X`: Build and push a multi-platform image using Docker Buildx.
+- `-u <uid>`: UID the Kyuubi process runs as inside the container (default `10009`).
+- `-f <path>`: Dockerfile to build. Defaults to `docker/Dockerfile`.
 
-## Build spark with packages python 
+Spark (`SPARK_HOME`) and Hadoop (`HADOOP_HOME`, native libraries, `LD_LIBRARY_PATH`) are not baked into the Kyuubi
+image; the Helm chart sets them.
 
-Add python packages into ***ssa-kyuubi/docker/python-for-notebook/requirement.txt*** and then auto build in spark.
+## Build spark
 
 ``` bash
-bin/build-spark-image.sh -r docker.io/<name_user> -i <name_repo> -t <tag> -s /path/to/ssa-kyuubi/spark/spark-3.5.5-bin-hadoop3 -d /path/to/ssa-kyuubi/hadoop/3.3.4/lib/native
+build/build-hadoop-image.sh -r docker.io/<name_user>
+bin/build-spark-image.sh -r docker.io/<name_user> -i <name_repo> -t <tag>
 ```
-
-### OpenLineage and Kafka client
-
-The Spark image also bundles `openlineage-spark_2.12` 1.55.0 and `kafka-clients` 3.4.1 (the Kafka version Spark 3.5
-is built with) in `/opt/spark/jars`. Lineage is **disabled by default**; enable it per engine/session through
-`kyuubi-defaults.conf` or `spark-defaults.conf`:
-
-```properties
-spark.extraListeners=io.openlineage.spark.agent.OpenLineageSparkListener
-spark.openlineage.namespace=<cluster-name>
-# HTTP transport (e.g. Marquez)
-spark.openlineage.transport.type=http
-spark.openlineage.transport.url=http://marquez-api:5000
-# Kafka transport (uses the bundled kafka-clients)
-# spark.openlineage.transport.type=kafka
-# spark.openlineage.transport.topicName=openlineage.events
-# spark.openlineage.transport.properties.bootstrap.servers=kafka-0:9092
-# spark.openlineage.transport.properties.key.serializer=org.apache.kafka.common.serialization.StringSerializer
-# spark.openlineage.transport.properties.value.serializer=org.apache.kafka.common.serialization.StringSerializer
-```
-
-Other transports: `console` (logs events) and `file` (`spark.openlineage.transport.location`).
-If `spark.extraListeners` already has a value, list both, comma separated.
 
 ## Push the Docker image
 
