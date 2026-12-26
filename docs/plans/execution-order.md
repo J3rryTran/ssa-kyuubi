@@ -1,59 +1,61 @@
-# Thứ tự thực hiện cho AI agent
+# Execution order for the AI agent
 
-Gộp hai plan: `sync-custom-remove-ui-s3.md` (gọi tắt **SYNC**) và `thrift-binary-oidc.md` (gọi tắt
-**THRIFT**). Làm **đúng thứ tự**, bước sau chỉ bắt đầu khi "Xong khi" của
-bước trước đạt. Gặp điều không khớp plan → dừng, ghi vào `docs/plans/execution-notes.md`, báo lại.
+> Status: **done.** All steps of SYNC and THRIFT are in the code. OIDC docs: `docs/security/oidc.md`.
+
+Merges two plans: `sync-custom-remove-ui-s3.md` (short name **SYNC**) and `thrift-binary-oidc.md` (short name
+**THRIFT**). Work **in the exact order**; a step only starts when the "Done when" of the
+previous step is met. If something does not match the plan → stop, write it in `docs/plans/execution-notes.md`, and report.
 
 Repo: `ssa-kyuubi`, branch `dev_redunce`.
 
-**Git chỉ do chủ dự án thao tác.** Agent **không** chạy `git add`, `commit`, `push`, `pull`, `checkout`,
-`stash`, `reset`, `rm` (dùng `rm`/xóa file thường thay cho `git rm`). Agent chỉ sửa file trong working tree
-và được dùng lệnh git **chỉ đọc** (`status`, `diff`, `log`, `show`). Cột "Commit" dưới đây là **message
-đề xuất** để chủ dự án tự commit sau khi xem diff.
+**Git is handled only by the project owner.** The agent does **not** run `git add`, `commit`, `push`, `pull`, `checkout`,
+`stash`, `reset`, `rm` (use plain `rm`/file delete instead of `git rm`). The agent only edits files in the working tree
+and may use **read-only** git commands (`status`, `diff`, `log`, `show`). The "Commit" column below is a **suggested
+message** for the project owner to commit after reviewing the diff.
 
-| Bước | Việc | Làm theo | Xong khi | Commit message đề xuất |
+| Step | Task | Follow | Done when | Suggested commit message |
 |---|---|---|---|---|
-| 1 | Kiểm 14 file nguồn từng bị `.gitignore` nuốt đã có trên đĩa và không còn bị ignore (chủ dự án tự `git add`; không tính `resources/dist/`) | SYNC 1.2 C0 | `diff -r` với `kyuubi-custom` rỗng; `build/mvn -pl kyuubi-metrics,kyuubi-hive-jdbc -am -DskipTests compile` xanh | `Track source packages previously hidden by .gitignore` |
-| 2 | Port lõi OIDC: `AuthMethods`, `AuthenticationProviderFactory` + 2 test | SYNC C1–C4 (= THRIFT 1.1, chỉ làm một lần) | `diff` 4 file rỗng; `KyuubiAuthenticationFactorySuite` xanh | `Add OIDC to AuthMethods (port from kyuubi-custom)` |
-| 3 | Copy phần còn lại từ custom + merge tay | SYNC C5–C11, M1, M2, kiểm 1.6 | 1.6 đạt; `PySparkTests` xanh | `Sync OIDC extension, JDBC client and engine worker from kyuubi-custom` |
-| 4 | Gỡ Web UI | SYNC 2a (U1–U13) | kiểm 2.2 đạt; `build/dist` không còn `--web-ui` | `Remove Kyuubi Web UI` |
-| 5 | Giữ BFF, sửa redirect `/ui`, `authentication/config` trả thêm `thrift` | SYNC 2b (B1–B6) | kiểm 2.3 đạt | `Point OIDC BFF redirects away from removed Web UI` |
-| 6 | Provider JWT-làm-password + suite 5 case | THRIFT 1.2 | `build/mvn -pl extensions/server/kyuubi-oidc-auth test` xanh | `Accept OIDC access token as SASL password for Thrift binary` |
-| 7 | Thêm `hadoop-aws` + `aws-java-sdk-bundle` vào `docker/Dockerfile` | SYNC Phần 3 (chỉ sửa Dockerfile) | `docker/Dockerfile` có 2 build-arg + `sha256sum -c`; không cần build | `Add hadoop-aws to server image` |
-| 8 | Sinh lại tài liệu cấu hình, format | `dev/gen/gen_all_config_docs.sh`, `dev/reformat` | không còn diff lạ; scalastyle xanh | `Regenerate settings.md` |
+| 1 | Check that the 14 source files once swallowed by `.gitignore` are on disk and no longer ignored (the project owner runs `git add`; `resources/dist/` not included) | SYNC 1.2 C0 | `diff -r` with `kyuubi-custom` is empty; `build/mvn -pl kyuubi-metrics,kyuubi-hive-jdbc -am -DskipTests compile` is green | `Track source packages previously hidden by .gitignore` |
+| 2 | Port the OIDC core: `AuthMethods`, `AuthenticationProviderFactory` + 2 tests | SYNC C1–C4 (= THRIFT 1.1, do it only once) | `diff` of the 4 files is empty; `KyuubiAuthenticationFactorySuite` is green | `Add OIDC to AuthMethods (port from kyuubi-custom)` |
+| 3 | Copy the rest from custom + merge by hand | SYNC C5–C11, M1, M2, check 1.6 | 1.6 passes; `PySparkTests` is green | `Sync OIDC extension, JDBC client and engine worker from kyuubi-custom` |
+| 4 | Remove the Web UI | SYNC 2a (U1–U13) | check 2.2 passes; `build/dist` no longer has `--web-ui` | `Remove Kyuubi Web UI` |
+| 5 | Keep the BFF, fix the `/ui` redirect, `authentication/config` also returns `thrift` | SYNC 2b (B1–B6) | check 2.3 passes | `Point OIDC BFF redirects away from removed Web UI` |
+| 6 | JWT-as-password provider + suite with 5 cases | THRIFT 1.2 | `build/mvn -pl extensions/server/kyuubi-oidc-auth test` is green | `Accept OIDC access token as SASL password for Thrift binary` |
+| 7 | Add `hadoop-aws` + `aws-java-sdk-bundle` to `docker/Dockerfile` | SYNC Part 3 (only edit the Dockerfile) | `docker/Dockerfile` has 2 build-args + `sha256sum -c`; no build needed | `Add hadoop-aws to server image` |
+| 8 | Regenerate the config docs, format | `dev/gen/gen_all_config_docs.sh`, `dev/reformat` | no unexpected diff left; scalastyle is green | `Regenerate settings.md` |
 
-**Phạm vi: chỉ viết và sửa code.** Không viết tài liệu (`docs/client/`, `docs/security/`, `AGENTS.md`,
-`README.md`, `product-implement.md`), không build dist/image, không triển khai, không đụng Keycloak.
-Chủ dự án tự build và chạy.
+**Scope: only write and edit code.** Do not write docs (`docs/client/`, `docs/security/`, `AGENTS.md`,
+`README.md`, `product-implement.md`), do not build dist/image, do not deploy, do not touch Keycloak.
+The project owner builds and runs things.
 
-Riêng bước 8 vẫn làm vì `settings.md` là file sinh tự động: `AllKyuubiConfiguration` sẽ đỏ nếu nó lệch
-với `KyuubiConf`.
+Step 8 is still done because `settings.md` is a generated file: `AllKyuubiConfiguration` will fail if it does not match
+`KyuubiConf`.
 
-## Kết thúc: in hướng dẫn chạy ra terminal (không ghi file)
+## End: print run instructions to the terminal (do not write a file)
 
-Sau bước 8, agent **in ra terminal** (không tạo file tài liệu) một khối hướng dẫn gồm:
+After step 8, the agent **prints to the terminal** (does not create a doc file) a block of instructions with:
 
-1. Danh sách file đã đổi theo từng bước (`git status --short`), kèm commit message đề xuất cho từng nhóm.
-2. Lệnh build dist và image mà chủ dự án sẽ tự chạy (theo README hiện có).
-3. Cấu hình Kyuubi cần thêm: `kyuubi.frontend.protocols` có `THRIFT_BINARY`;
+1. The list of files changed in each step (`git status --short`), with a suggested commit message for each group.
+2. The commands to build dist and image that the project owner will run (per the current README).
+3. The Kyuubi config to add: `kyuubi.frontend.protocols` includes `THRIFT_BINARY`;
    `kyuubi.authentication.custom.class=org.apache.kyuubi.auth.oidc.JwtPasswordAuthenticationProvider`;
-   hai key redirect mới của bước 5 (nếu muốn đổi mặc định).
-4. Lệnh kiểm nhanh sau khi chạy, mỗi lệnh kèm kết quả mong đợi:
-   - `curl -s <rest>/api/v1/authentication/config | jq .` → có `thrift.port`, không có secret
+   the two new redirect keys from step 5 (if you want to change the defaults).
+4. Quick check commands after it runs, each with the expected result:
+   - `curl -s <rest>/api/v1/authentication/config | jq .` → has `thrift.port`, no secret
    - `curl -H "Authorization: Bearer $TOKEN" <rest>/api/v1/ping` → `pong`
    - `curl -u a:b <rest>/api/v1/ping` → 401
-   - `beeline -u "jdbc:kyuubi://<host>:10009/default" -n "$USER" -p "$TOKEN" -e "SELECT 1"` → 1 dòng
-   - như trên với `-n` sai → lỗi "does not match"
-   - `docker run --rm <image> ls /opt/kyuubi/jars | grep -E "hadoop-aws|aws-java-sdk"` → 2 jar
-5. Những việc đã hoãn hoặc chỗ còn nghi ngờ trong lúc làm.
+   - `beeline -u "jdbc:kyuubi://<host>:10009/default" -n "$USER" -p "$TOKEN" -e "SELECT 1"` → 1 row
+   - same as above with a wrong `-n` → error "does not match"
+   - `docker run --rm <image> ls /opt/kyuubi/jars | grep -E "hadoop-aws|aws-java-sdk"` → 2 jars
+5. Work that was postponed, or points that were still in doubt during the work.
 
-## Điều kiện dừng (không tự xử lý)
+## Stop conditions (do not handle on your own)
 
-- Bước 3: `PySparkTests` đỏ sau khi copy `execute_python.py`.
-- Bước 5: test liên quan BFF/cookie đỏ.
-- Bước 6: case "user không khớp" hoặc "chỉ tải JWKS một lần" trong suite không đạt.
-- Bất kỳ bước nào cần sửa Ranger: plan không cho phép.
+- Step 3: `PySparkTests` fails after copying `execute_python.py`.
+- Step 5: BFF/cookie related tests fail.
+- Step 6: the "user does not match" or "JWKS is loaded only once" case in the suite does not pass.
+- Any step that needs a Ranger change: the plan does not allow it.
 
-## Ngoài phạm vi
+## Out of scope
 
-dbt, backend notebook (`notebook-api`), Helm chart/operator, gỡ REST, tài liệu, build/triển khai, Keycloak.
+dbt, notebook backend (`notebook-api`), Helm chart/operator, REST removal, docs, build/deploy, Keycloak.

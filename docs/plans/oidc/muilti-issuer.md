@@ -1,279 +1,282 @@
-# Plan: Kyuubi OIDC/JWT nhận nhiều issuer (IP + DNS + in-cluster) và user/password mang JWT trên THRIFT_HTTP + THRIFT_BINARY
+# Plan: Kyuubi OIDC/JWT accepts multiple issuers (IP + DNS + in-cluster) and user/password carrying a JWT on THRIFT_HTTP + THRIFT_BINARY
 
-# Phần A: nhiều issuer
+> Status: **done** (Part A and Part B are in the code). Description document: `docs/security/oidc.md`.
+> B2.4 (Databricks-style HTTP path) is **dropped**, will not be implemented.
 
-## 1. Bối cảnh
+# Part A: multiple issuers
 
-- Kyuubi chạy từ image custom `10.60.129.132:8890/j3rrytran/kyuubi-custom:v0.0-operator`, chart `kyuubi-helm`, release `kyuubi-operator-experiment` (values `values-operator.yaml`).
-- Image này có lớp auth OIDC/JWT riêng (không có trong Apache Kyuubi upstream), cấu hình qua các key:
+## 1. Context
+
+- Kyuubi runs from the custom image `10.60.129.132:8890/j3rrytran/kyuubi-custom:v0.0-operator`, chart `kyuubi-helm`, release `kyuubi-operator-experiment` (values `values-operator.yaml`).
+- This image has its own OIDC/JWT auth layer (not in upstream Apache Kyuubi), configured with these keys:
   - `kyuubi.authentication=OIDC`
-  - `kyuubi.authentication.jwt.issuer` (hiện là **một** chuỗi, so khớp chính xác với claim `iss`)
+  - `kyuubi.authentication.jwt.issuer` (currently **one** string, matched exactly against the `iss` claim)
   - `kyuubi.authentication.jwt.audience`
   - `kyuubi.authentication.jwt.jwks.url`
   - `kyuubi.authentication.jwt.username.claim`
   - `kyuubi.authentication.jwt.allowed.algorithms`
-- Kyuubi này đóng vai **kyuubi-operation**: quản lý tài nguyên Spark (user tự chỉnh giới hạn tài nguyên) và quản lý thư viện. Image **đã bỏ toàn bộ frontend/UI** để tập trung cho operation. Điều đó chỉ bỏ phần Kyuubi **tự làm OIDC client** (mở trang login, redirect sang Keycloak, đổi authorization code lấy token, giữ session cookie). Các key `kyuubi.authentication.oidc.*` (ui.client.id, ui.client.secret, ui.scope, authorization/token/end.session endpoint, redirect.uri, session.timeout) chỉ phục vụ luồng đó, nay là dấu vết cũ, không có code đọc.
-- Kyuubi **vẫn giao tiếp với Keycloak và Ranger**:
-  - Keycloak: Kyuubi là **resource server** OIDC. Client tự lấy token từ Keycloak rồi gửi kèm khi mở phiên; Kyuubi tải JWKS từ Keycloak (`jwt.jwks.url`) để kiểm chữ ký, kiểm `iss`/`aud`/`exp`, lấy username từ claim. Đây vẫn là xác thực OIDC, chỉ khác là Kyuubi không còn tự đi xin token.
-  - Ranger: không liên quan tới UI. Plugin Ranger trong Spark engine vẫn tải policy từ Ranger Admin và áp theo user của phiên (user lấy từ token). Không đổi gì.
-- Image có `DenyPasswordAuthenticationProvider`: chặn PLAIN/password trên THRIFT_BINARY, nên hiện chỉ còn THRIFT_HTTP + `Authorization: Bearer <token>` đi được. Phần B khôi phục đường THRIFT_BINARY.
+- This Kyuubi acts as **kyuubi-operation**: it manages Spark resources (users adjust their own resource limits) and manages libraries. The image **has removed all frontend/UI** to focus on operation. That only removes the part where Kyuubi **acts as an OIDC client itself** (opens the login page, redirects to Keycloak, exchanges the authorization code for a token, keeps a session cookie). The `kyuubi.authentication.oidc.*` keys (ui.client.id, ui.client.secret, ui.scope, authorization/token/end.session endpoint, redirect.uri, session.timeout) only served that flow; they are now leftovers, and no code reads them.
+- Kyuubi **still talks to Keycloak and Ranger**:
+  - Keycloak: Kyuubi is an OIDC **resource server**. The client gets a token from Keycloak itself and sends it when opening a session; Kyuubi downloads the JWKS from Keycloak (`jwt.jwks.url`) to check the signature, checks `iss`/`aud`/`exp`, and takes the username from a claim. This is still OIDC authentication; the only difference is that Kyuubi no longer requests tokens itself.
+  - Ranger: not related to the UI. The Ranger plugin in the Spark engine still loads policies from Ranger Admin and applies them by the session user (the user taken from the token). Nothing changes.
+- The image has `DenyPasswordAuthenticationProvider`: it blocks PLAIN/password on THRIFT_BINARY, so right now only THRIFT_HTTP + `Authorization: Bearer <token>` works. Part B restores the THRIFT_BINARY path.
 
-### 1.1 Các client đang nối vào kyuubi-operation
+### 1.1 Clients connecting to kyuubi-operation
 
-| Client | Transport | Cách mang token | Lấy token ở đâu | `iss` của token |
+| Client | Transport | How the token is carried | Where the token is obtained | Token `iss` |
 |---|---|---|---|---|
-| **SSA** (web app, cấu hình kết nối tới các ứng dụng) | 2 cổng THRIFT_BINARY (dựng biến môi trường) + REST API (dev) | binary: password = JWT (Phần B); REST: `Authorization: Bearer` hoặc Basic | in-cluster (pod SSA gọi Keycloak qua service) | in-cluster |
-| **DBeaver** (Kyuubi JDBC driver, OIDC) | THRIFT_BINARY | driver tự lấy token qua trình duyệt rồi đặt vào password (cách đã chạy được trước khi đổi image) | máy người dùng, qua IP hoặc DNS | IP hoặc DNS |
+| **SSA** (web app, configures connections to the applications) | 2 THRIFT_BINARY ports (to build environment variables) + REST API (dev) | binary: password = JWT (Part B); REST: `Authorization: Bearer` or Basic | in-cluster (the SSA pod calls Keycloak through the service) | in-cluster |
+| **DBeaver** (Kyuubi JDBC driver, OIDC) | THRIFT_BINARY | the driver gets the token through the browser and puts it in the password (the way that worked before the image change) | the user's machine, via IP or DNS | IP or DNS |
 | **dbt** (Airflow) | THRIFT_BINARY | password = JWT | in-cluster, client credentials | in-cluster |
 
-OIDC **không gắn với transport nào**. Khác nhau chỉ ở chỗ đặt token: trên HTTP (THRIFT_HTTP, REST) là header Bearer; trên THRIFT_BINARY là trường password của SASL PLAIN. Không có yêu cầu SSA phải chuyển sang THRIFT_HTTP.
-- Keycloak realm `lakehouse` phát token với `iss` **đổi theo host client gọi vào**:
-  - gọi qua NodePort ngoài: `https://10.29.19.56:32004/realms/lakehouse`
-  - gọi qua DNS (sắp có): `https://<KEYCLOAK_DNS>/realms/lakehouse`
-  - gọi in-cluster: `http://keycloak-service.keycloak-prod.svc.cluster.local:8080/realms/lakehouse`
-- `iss` do **URL mà client gọi token endpoint** quyết định, không do Kyuubi. Vì `jwt.issuer` chỉ nhận một giá trị nên hiện chỉ token xin qua đúng URL đó mới đăng nhập được: cấu hình IP thì SSA/dbt (in-cluster) bị từ chối, cấu hình in-cluster thì DBeaver (IP/DNS) bị từ chối.
+OIDC is **not tied to any transport**. The only difference is where the token goes: on HTTP (THRIFT_HTTP, REST) it is the Bearer header; on THRIFT_BINARY it is the password field of SASL PLAIN. There is no requirement for SSA to move to THRIFT_HTTP.
+- Keycloak realm `lakehouse` issues tokens whose `iss` **changes with the host the client calls**:
+  - called through the external NodePort: `https://10.29.19.56:32004/realms/lakehouse`
+  - called through DNS (coming soon): `https://<KEYCLOAK_DNS>/realms/lakehouse`
+  - called in-cluster: `http://keycloak-service.keycloak-prod.svc.cluster.local:8080/realms/lakehouse`
+- `iss` is decided by **the URL the client uses to call the token endpoint**, not by Kyuubi. Because `jwt.issuer` only accepts one value, right now only tokens requested through that exact URL can log in: if it is set to the IP, SSA/dbt (in-cluster) are rejected; if it is set to in-cluster, DBeaver (IP/DNS) is rejected.
 
-## 2. Mục tiêu
+## 2. Goals
 
-1. `kyuubi.authentication.jwt.issuer` nhận **danh sách issuer** phân tách bằng dấu phẩy. Token có `iss` thuộc danh sách là hợp lệ.
-2. kyuubi-operation chấp nhận token xin qua **bất kỳ đường nào trong ba đường** IP, DNS, in-cluster mà người vận hành khai trong danh sách, không cần đặt Frontend URL trên Keycloak. Danh sách có thể là 1, 2 hoặc 3 giá trị tuỳ client thực tế (xem 4.1).
-3. Giữ tương thích ngược: giá trị một issuer như hiện tại vẫn chạy nguyên.
-4. Vẫn giữ nguyên kiểm tra chữ ký (JWKS), `aud`, `exp`, thuật toán. **Không** bỏ kiểm tra issuer, **không** so khớp theo path.
+1. `kyuubi.authentication.jwt.issuer` accepts a **list of issuers** separated by commas. A token whose `iss` is in the list is valid.
+2. kyuubi-operation accepts tokens requested through **any of the three paths** IP, DNS, in-cluster that the operator lists, without setting a Frontend URL in Keycloak. The list can have 1, 2 or 3 values depending on the actual clients (see 4.1).
+3. Keep backward compatibility: a single issuer value, as now, still works unchanged.
+4. Keep the signature check (JWKS), `aud`, `exp`, and algorithm unchanged. **Do not** drop the issuer check, **do not** match by path.
 
-## 3. Ngoài phạm vi
+## 3. Out of scope
 
-- Cấp cert cho tên DNS của Keycloak, cấu hình ingress/DNS. Việc của hạ tầng.
-- Thay đổi JWKS URL: giữ in-cluster `http://keycloak-service.keycloak-prod.svc.cluster.local:8080/realms/lakehouse/protocol/openid-connect/certs` vì cùng một realm thì key ký giống nhau bất kể issuer.
-- Sửa dbt/profiles.yml.
-- Notebook service: hệ riêng, có cách xác thực riêng, không thuộc plan này.
+- Issuing a cert for the Keycloak DNS name, configuring ingress/DNS. This is infrastructure work.
+- Changing the JWKS URL: keep the in-cluster `http://keycloak-service.keycloak-prod.svc.cluster.local:8080/realms/lakehouse/protocol/openid-connect/certs`, because within the same realm the signing keys are the same no matter the issuer.
+- Changing dbt/profiles.yml.
+- Notebook service: a separate system with its own authentication, not part of this plan.
 
-## 4. Thiết kế
+## 4. Design
 
-### 4.1 Định dạng cấu hình
+### 4.1 Config format
 
-Key nhận **một hoặc nhiều** issuer, phân tách bằng dấu phẩy. **Không bắt buộc đủ ba.** Chỉ cần liệt kê những URL mà client thực tế dùng để gọi token endpoint của Keycloak; thiếu URL nào thì token xin qua URL đó bị từ chối.
+The key accepts **one or more** issuers, separated by commas. **All three are not required.** Only list the URLs that clients actually use to call the Keycloak token endpoint; if a URL is missing, tokens requested through that URL are rejected.
 
 ```
-# Chỉ client in-cluster (SSA, dbt)
+# Only in-cluster clients (SSA, dbt)
 kyuubi.authentication.jwt.issuer=http://keycloak-service.keycloak-prod.svc.cluster.local:8080/realms/lakehouse
 
-# In-cluster + DBeaver qua IP
+# In-cluster + DBeaver via IP
 kyuubi.authentication.jwt.issuer=https://10.29.19.56:32004/realms/lakehouse,http://keycloak-service.keycloak-prod.svc.cluster.local:8080/realms/lakehouse
 
-# Đủ ba đường (tối đa)
+# All three paths (maximum)
 kyuubi.authentication.jwt.issuer=https://10.29.19.56:32004/realms/lakehouse,https://<KEYCLOAK_DNS>/realms/lakehouse,http://keycloak-service.keycloak-prod.svc.cluster.local:8080/realms/lakehouse
 ```
 
-Cách chọn cho hệ hiện tại: SSA, dbt chạy trong cluster nên nếu chúng gọi Keycloak qua service in-cluster thì issuer in-cluster là **bắt buộc**. Thêm IP khi còn DBeaver/người dùng ngoài cluster. Thêm DNS khi DNS Keycloak sẵn sàng. Thêm/bớt chỉ cần sửa values và restart pod, không build lại image.
+How to choose for the current system: SSA and dbt run in the cluster, so if they call Keycloak through the in-cluster service, the in-cluster issuer is **required**. Add the IP while there are still DBeaver/users outside the cluster. Add the DNS when the Keycloak DNS is ready. Adding/removing only needs a values change and a pod restart, no image rebuild.
 
-Quy tắc parse:
+Parse rules:
 
-- Tách theo `,`, `trim()` từng phần tử, bỏ phần tử rỗng.
-- Chuẩn hoá: bỏ dấu `/` cuối nếu có (Keycloak phát `iss` không có `/` cuối, nhưng người cấu hình hay thừa).
-- So khớp: **exact, case-sensitive** giữa `iss` (đã chuẩn hoá cùng cách) và từng phần tử trong danh sách.
-- Danh sách rỗng sau khi parse → **fail fast lúc khởi động** với thông báo rõ ràng, không được ngầm bỏ kiểm tra issuer.
-- Không thêm key mới. Giữ đúng key `kyuubi.authentication.jwt.issuer` để values hiện tại không phải đổi tên.
+- Split by `,`, `trim()` each element, drop empty elements.
+- Normalize: remove the trailing `/` if any (Keycloak issues `iss` without a trailing `/`, but people often add one in config).
+- Matching: **exact, case-sensitive** between `iss` (normalized the same way) and each element in the list.
+- Empty list after parsing → **fail fast at startup** with a clear message; never silently drop the issuer check.
+- Do not add a new key. Keep exactly the key `kyuubi.authentication.jwt.issuer` so the current values do not need renaming.
 
-### 4.2 Hành vi khi verify
+### 4.2 Behavior on verify
 
-- `iss` thiếu hoặc không thuộc danh sách → từ chối, HTTP/Thrift trả lỗi auth như hiện tại.
-- Log `WARN` một dòng khi mismatch: `JWT issuer '<iss>' not in accepted issuers [<list>]`. `iss` không phải bí mật nên log được. **Không** log token.
-- Mọi kiểm tra khác (chữ ký qua JWKS theo `kid`, `aud`, `exp`/`nbf`, `alg` thuộc `allowed.algorithms`, claim username) giữ nguyên.
+- `iss` missing or not in the list → reject; HTTP/Thrift returns an auth error as now.
+- Log one `WARN` line on mismatch: `JWT issuer '<iss>' not in accepted issuers [<list>]`. `iss` is not a secret, so it can be logged. **Do not** log the token.
+- All other checks (signature via JWKS by `kid`, `aud`, `exp`/`nbf`, `alg` in `allowed.algorithms`, username claim) stay unchanged.
 
-### 4.3 Không có luồng UI
+### 4.3 No UI flow
 
-- Kyuubi không tự redirect, không giữ session cookie, không gọi token endpoint. Nó chỉ verify JWT mà client gửi (Bearer trên HTTP, hoặc password trên PLAIN/Basic theo Phần B). Vì vậy verifier chỉ có **một** chỗ so issuer, dùng cho mọi transport.
-- Mọi `ConfigEntry` hoặc code còn sót cho `kyuubi.authentication.oidc.*` (nếu grep ở Bước 1 còn thấy) là dead code: xoá luôn trong PR này để values và code khớp nhau. Nếu xoá entry thì Kyuubi vẫn chạy khi values cũ còn key đó (chỉ log warning key lạ), nên không cần giữ lại vì tương thích.
+- Kyuubi does not redirect, does not keep a session cookie, and does not call the token endpoint. It only verifies the JWT the client sends (Bearer on HTTP, or password on PLAIN/Basic per Part B). So the verifier has only **one** place that compares the issuer, used for every transport.
+- Any `ConfigEntry` or leftover code for `kyuubi.authentication.oidc.*` (if the grep in Step 1 still finds some) is dead code: delete it in this PR so values and code match. If the entry is deleted, Kyuubi still runs when old values still have that key (it only logs a warning about an unknown key), so there is no need to keep it for compatibility.
 
-## 5. Các bước cho repo Kyuubi custom
+## 5. Steps for the custom Kyuubi repo
 
-> Source của image `j3rrytran/kyuubi-custom` **không nằm trong** `D:\vtnet\applications`. Agent cần được chỉ repo đó trước khi bắt đầu.
+> The source of the image `j3rrytran/kyuubi-custom` is **not in** `D:\vtnet\applications`. The agent must be pointed to that repo before starting.
 
-### Bước 1. Định vị code
+### Step 1. Locate the code
 
 ```bash
 grep -rn "kyuubi.authentication.jwt.issuer" --include=*.scala --include=*.java --include=*.conf --include=*.md .
 grep -rn "DenyPasswordAuthenticationProvider" --include=*.scala --include=*.java .
 grep -rln "jwks\|JWKS\|JWTClaimsSet\|JWTVerifier\|Jwts\." --include=*.scala --include=*.java .
-grep -rn "kyuubi.authentication.oidc" --include=*.scala --include=*.java .   # kỳ vọng rỗng; còn gì là dead code, xoá
+grep -rn "kyuubi.authentication.oidc" --include=*.scala --include=*.java .   # expected empty; anything left is dead code, delete it
 ```
 
-Xác định:
+Find:
 
-- File khai báo `ConfigEntry` của `kyuubi.authentication.jwt.issuer` (thường trong `KyuubiConf.scala` hoặc một object conf riêng của lớp OIDC).
-- File verify token (class provider cho THRIFT_HTTP bearer và, nếu có, REST filter).
-- Thư viện JWT đang dùng. Cách sửa tuỳ thư viện:
+- The file that declares the `ConfigEntry` of `kyuubi.authentication.jwt.issuer` (usually in `KyuubiConf.scala` or a separate conf object of the OIDC layer).
+- The file that verifies the token (the provider class for THRIFT_HTTP bearer and, if any, the REST filter).
+- The JWT library in use. The fix depends on the library:
 
-| Thư viện | Dấu hiệu | Cách sửa |
+| Library | Sign | Fix |
 |---|---|---|
-| nimbus-jose-jwt | `DefaultJWTClaimsVerifier`, `JWTClaimsSet` | `DefaultJWTClaimsVerifier` chỉ nhận một `iss` qua exact-match claims. Thay bằng verifier riêng: subclass `DefaultJWTClaimsVerifier` (bỏ `iss` khỏi exactMatch, giữ `aud`), override `verify()` gọi `super.verify()` rồi tự kiểm `claims.getIssuer` thuộc set. |
-| auth0 java-jwt | `JWT.require(alg)` | `withIssuer(String...)` đã nhận varargs, truyền thẳng mảng issuer. |
-| jjwt | `Jwts.parser()...requireIssuer()` | `requireIssuer` chỉ nhận một giá trị. Bỏ `requireIssuer`, parse xong tự kiểm `claims.getIssuer` thuộc set. |
+| nimbus-jose-jwt | `DefaultJWTClaimsVerifier`, `JWTClaimsSet` | `DefaultJWTClaimsVerifier` only accepts one `iss` through exact-match claims. Replace it with a custom verifier: subclass `DefaultJWTClaimsVerifier` (remove `iss` from exactMatch, keep `aud`), override `verify()` to call `super.verify()` and then check that `claims.getIssuer` is in the set. |
+| auth0 java-jwt | `JWT.require(alg)` | `withIssuer(String...)` already accepts varargs; pass the issuer array directly. |
+| jjwt | `Jwts.parser()...requireIssuer()` | `requireIssuer` only accepts one value. Drop `requireIssuer`, and after parsing check that `claims.getIssuer` is in the set. |
 
-### Bước 2. Sửa config entry
+### Step 2. Change the config entry
 
-- Đổi mô tả của `kyuubi.authentication.jwt.issuer` thành "comma-separated list of accepted issuers".
-- Thêm hàm tiện ích (ví dụ `JwtIssuers.parse(raw: String): Set[String]`) thực hiện đúng quy tắc ở mục 4.1 và hàm `normalize(iss: String)` dùng chung cho cả cấu hình lẫn claim.
-- Nếu conf hiện tại khai báo kiểu `stringConf`, giữ kiểu string và parse ở nơi dùng. Không đổi sang `toSequence` nếu điều đó làm đổi tên key hay cách render trong `kyuubi-defaults.conf`.
+- Change the description of `kyuubi.authentication.jwt.issuer` to "comma-separated list of accepted issuers".
+- Add a utility function (for example `JwtIssuers.parse(raw: String): Set[String]`) that follows the rules in section 4.1 exactly, and a function `normalize(iss: String)` shared by both the config and the claim.
+- If the current conf is declared as `stringConf`, keep the string type and parse it where it is used. Do not switch to `toSequence` if that changes the key name or how it is rendered in `kyuubi-defaults.conf`.
 
-### Bước 3. Sửa verifier
+### Step 3. Change the verifier
 
-- Thay so khớp một issuer bằng kiểm tra membership trên set đã parse.
-- Set issuer được parse **một lần** lúc khởi tạo provider, không parse lại mỗi request.
-- Fail fast khi set rỗng (ném exception lúc init provider, Kyuubi server không lên).
-- Thêm log WARN khi mismatch theo mục 4.2.
-- Thêm log INFO lúc khởi tạo liệt kê danh sách issuer đã nạp (để đối chiếu khi kiểm chứng sau deploy).
+- Replace the single-issuer match with a membership check on the parsed set.
+- The issuer set is parsed **once** when the provider is created, not again on each request.
+- Fail fast when the set is empty (throw an exception at provider init, so the Kyuubi server does not start).
+- Add a WARN log on mismatch as in section 4.2.
+- Add an INFO log at init that lists the loaded issuers (to compare when verifying after deploy).
 
-### Bước 4. Unit test
+### Step 4. Unit tests
 
-Tối thiểu các case:
+At least these cases:
 
-1. Một issuer (giá trị cũ) → token đúng pass, token sai iss fail. Đảm bảo tương thích ngược.
-2. Ba issuer (IP, DNS, in-cluster) → token mang từng iss đều pass.
-3. Token iss không thuộc danh sách → fail, có log WARN.
-4. Cấu hình có khoảng trắng, phần tử rỗng, dấu `/` cuối: `" a/ , ,b"` → set `{a, b}`.
-5. Cấu hình rỗng hoặc chỉ dấu phẩy → init provider ném exception.
-6. Token thiếu claim `iss` → fail.
-7. Token iss đúng nhưng `aud` sai hoặc chữ ký sai → vẫn fail (chứng minh các kiểm tra khác không bị bỏ).
+1. One issuer (old value) → correct token passes, token with wrong iss fails. Ensures backward compatibility.
+2. Three issuers (IP, DNS, in-cluster) → tokens with each iss all pass.
+3. Token iss not in the list → fails, with a WARN log.
+4. Config with spaces, empty elements, trailing `/`: `" a/ , ,b"` → set `{a, b}`.
+5. Empty config or only commas → provider init throws an exception.
+6. Token without the `iss` claim → fails.
+7. Token with correct iss but wrong `aud` or wrong signature → still fails (proves the other checks are not dropped).
 
-Dùng key RSA sinh trong test để ký token, mock JWKS (hoặc dùng `ImmutableJWKSet` của nimbus) thay vì gọi Keycloak thật.
+Use an RSA key generated in the test to sign tokens, and mock the JWKS (or use nimbus `ImmutableJWKSet`) instead of calling a real Keycloak.
 
 ## 6. Keycloak
 
-Không bắt buộc đổi gì cho mục tiêu này. Khuyến nghị kiểm tra trên Admin Console, realm `lakehouse`:
+Nothing has to change for this goal. Recommended checks in the Admin Console, realm `lakehouse`:
 
-- Client `kyuubi`: Valid redirect URIs không được chứa URL `thrift-binary:10009` (không phải HTTP).
-- Client phát token cho dbt (service account) phải có mapper audience thêm `kyuubi` vào `aud`.
-- **Không** đặt Realm Settings → Frontend URL trỏ vào service in-cluster. Nếu sau này muốn cố định issuer về DNS thì đặt Frontend URL = `https://<KEYCLOAK_DNS>`; lúc đó danh sách issuer vẫn hoạt động vì DNS đã nằm trong danh sách.
+- Client `kyuubi`: Valid redirect URIs must not contain the URL `thrift-binary:10009` (it is not HTTP).
+- The client that issues tokens for dbt (service account) must have an audience mapper that adds `kyuubi` to `aud`.
+- **Do not** set Realm Settings → Frontend URL to the in-cluster service. If later you want to fix the issuer to DNS, set Frontend URL = `https://<KEYCLOAK_DNS>`; the issuer list still works then because the DNS is already in the list.
 
-## 7. Tiêu chí hoàn thành
+## 7. Done criteria
 
-- [ ] PR repo Kyuubi custom: config entry + verifier + unit test pass, image `v0.1-operator` đã push.
-- [ ] Code Kyuubi không còn entry `kyuubi.authentication.oidc.*`.
-- [ ] Token xin qua từng đường có trong danh sách issuer đều đăng nhập được Kyuubi (THRIFT_BINARY và THRIFT_HTTP); token có issuer ngoài danh sách bị từ chối và có log WARN.
-- [ ] Ghi lại: commit hash, tag image, lệnh build, kết quả unit test.
+- [ ] PR to the custom Kyuubi repo: config entry + verifier + unit tests pass, image `v0.1-operator` pushed.
+- [ ] Kyuubi code no longer has `kyuubi.authentication.oidc.*` entries.
+- [ ] Tokens requested through each path in the issuer list can all log in to Kyuubi (THRIFT_BINARY and THRIFT_HTTP); tokens with an issuer outside the list are rejected with a WARN log.
+- [ ] Record: commit hash, image tag, build command, unit test results.
 
 ---
 
-# Phần B: THRIFT_HTTP nhận user/password mang JWT, cùng cơ chế với THRIFT_BINARY
+# Part B: THRIFT_HTTP accepts user/password carrying a JWT, same mechanism as THRIFT_BINARY
 
-## B1. Vấn đề
+## B1. Problem
 
-- Trên THRIFT_BINARY, client (SSA, dbt-spark, PyHive, beeline, Kyuubi JDBC driver của DBeaver) gửi credential theo SASL PLAIN: **username + password**. Image operator hiện chặn hoàn toàn đường này bằng `DenyPasswordAuthenticationProvider`.
-- **Trước khi đổi image, DBeaver đã xác thực OIDC qua THRIFT_BINARY và chạy được.** Nghĩa là image cũ (còn UI) đã có provider nhận token trong trường password của SASL PLAIN. Phần B là **khôi phục đường đó** cho image operator, không phải cơ chế mới. Agent phải xem lại image/driver cũ để giữ đúng định dạng credential (xem Bước 5).
-- SSA đang nối qua 2 cổng THRIFT_BINARY để dựng biến môi trường và REST API để dev. SSA **không cần đổi transport**; chỉ cần password của kết nối binary là JWT.
-- Trên THRIFT_HTTP, image chỉ nhận `Authorization: Bearer <JWT>`. Nhiều client không gửi được Bearer:
-  - dbt-spark `method: thrift` chỉ nói THRIFT_BINARY + PLAIN (user/password).
-  - dbt-spark `method: http` gửi **HTTP Basic** với user cố định `token` và password = token, tới path kiểu Databricks `/sql/protocolv1/o/<organization>/<cluster>`, luôn ép `https://`.
-  - Các tool BI/JDBC cũ chỉ có ô user/password.
-- Mục tiêu: một **cơ chế duy nhất "password mang JWT"** chạy trên cả hai transport. Client điền user/password như thời LDAP, nhưng password là access token của Keycloak. Kyuubi verify token bằng đúng verifier ở Phần A (danh sách issuer, JWKS, `aud`, `exp`, `alg`).
+- On THRIFT_BINARY, clients (SSA, dbt-spark, PyHive, beeline, DBeaver's Kyuubi JDBC driver) send credentials with SASL PLAIN: **username + password**. The operator image currently blocks this path completely with `DenyPasswordAuthenticationProvider`.
+- **Before the image change, DBeaver authenticated with OIDC over THRIFT_BINARY and it worked.** This means the old image (with UI) already had a provider that accepted the token in the SASL PLAIN password field. Part B **restores that path** for the operator image; it is not a new mechanism. The agent must look at the old image/driver to keep the exact credential format (see Step 5).
+- SSA connects through 2 THRIFT_BINARY ports to build environment variables and through the REST API for dev. SSA **does not need to change transport**; only the password of the binary connection needs to be the JWT.
+- On THRIFT_HTTP, the image only accepts `Authorization: Bearer <JWT>`. Many clients cannot send Bearer:
+  - dbt-spark `method: thrift` only speaks THRIFT_BINARY + PLAIN (user/password).
+  - dbt-spark `method: http` sends **HTTP Basic** with the fixed user `token` and password = token, to a Databricks-style path `/sql/protocolv1/o/<organization>/<cluster>`, and always forces `https://`.
+  - Old BI/JDBC tools only have user/password fields.
+- Goal: a **single "password carries JWT" mechanism** that works on both transports. Clients fill in user/password as in the LDAP days, but the password is a Keycloak access token. Kyuubi verifies the token with the same verifier as Part A (issuer list, JWKS, `aud`, `exp`, `alg`).
 
-## B2. Thiết kế
+## B2. Design
 
-### B2.1 Provider mới `JwtPasswordAuthenticationProvider`
+### B2.1 New provider `JwtPasswordAuthenticationProvider`
 
-Thay thế `DenyPasswordAuthenticationProvider` ở **cùng điểm cắm** (`PasswdAuthenticationProvider.authenticate(user, password)`), nên tự động phủ các đường:
+Replaces `DenyPasswordAuthenticationProvider` at the **same plug-in point** (`PasswdAuthenticationProvider.authenticate(user, password)`), so it automatically covers these paths:
 
-| Transport | Cách credential đến provider | Thay đổi client |
+| Transport | How the credential reaches the provider | Client change |
 |---|---|---|
 | THRIFT_BINARY | SASL PLAIN → `authenticate(user, password)` | password = JWT |
 | THRIFT_HTTP | HTTP `Authorization: Basic base64(user:password)` → `BasicAuthenticationHandler` → `authenticate(user, password)` | password = JWT |
-| THRIFT_HTTP | HTTP `Authorization: Bearer <JWT>` | giữ nguyên, không đổi |
-| REST | HTTP Basic / Bearer | như trên |
+| THRIFT_HTTP | HTTP `Authorization: Bearer <JWT>` | kept as is, no change |
+| REST | HTTP Basic / Bearer | same as above |
 
-Logic `authenticate(user, password)`:
+Logic of `authenticate(user, password)`:
 
-1. `password` rỗng → từ chối.
-2. `password` không có dạng JWT (không đủ 3 phần `a.b.c`, hoặc header không decode được) → từ chối với thông báo hiện tại `Password authentication is disabled; use OIDC/JWT ...`. **Không** fallback về LDAP hay bất kỳ kiểm tra mật khẩu thật nào.
-3. Verify JWT bằng **cùng** verifier/hàm của Phần A (issuer thuộc danh sách, chữ ký JWKS, `aud`, `exp`/`nbf`, `alg`). Fail → từ chối, log WARN lý do (không log token).
-4. Lấy `tokenUser` = claim `kyuubi.authentication.jwt.username.claim` (hiện là `preferred_username`).
-5. Đối chiếu `user` client gửi:
-   - `user` rỗng, hoặc thuộc `kyuubi.authentication.jwt.password.user.aliases` (mặc định `token`) → chấp nhận, identity phiên = `tokenUser`.
-   - `user == tokenUser` → chấp nhận.
-   - Khác → từ chối với log `WARN client user '<user>' does not match token subject '<tokenUser>'`. Không cho client tự chọn tên khác với token để tránh mượn identity.
-6. Identity phiên trả về cho Kyuubi **luôn là `tokenUser`** (dùng cho Ranger authz, engine share level, Kerberos proxy user…), không phải chuỗi `user` client gửi.
+1. `password` empty → reject.
+2. `password` is not in JWT form (not 3 parts `a.b.c`, or the header cannot be decoded) → reject with the current message `Password authentication is disabled; use OIDC/JWT ...`. **Do not** fall back to LDAP or any real password check.
+3. Verify the JWT with the **same** verifier/function as Part A (issuer in the list, JWKS signature, `aud`, `exp`/`nbf`, `alg`). Fail → reject, log the reason at WARN (do not log the token).
+4. Get `tokenUser` = claim `kyuubi.authentication.jwt.username.claim` (currently `preferred_username`).
+5. Compare with the `user` the client sent:
+   - `user` empty, or in `kyuubi.authentication.jwt.password.user.aliases` (default `token`) → accept, session identity = `tokenUser`.
+   - `user == tokenUser` → accept.
+   - Otherwise → reject with log `WARN client user '<user>' does not match token subject '<tokenUser>'`. Do not let the client pick a name different from the token, to avoid borrowing an identity.
+6. The session identity returned to Kyuubi is **always `tokenUser`** (used for Ranger authz, engine share level, Kerberos proxy user…), not the `user` string the client sent.
 
-### B2.2 Cấu hình mới
+### B2.2 New config
 
 ```
-kyuubi.authentication.jwt.password.enabled=true          # bật provider; false → giữ hành vi Deny như hiện tại
-kyuubi.authentication.jwt.password.user.aliases=token    # user được coi là placeholder, phân tách dấu phẩy
+kyuubi.authentication.jwt.password.enabled=true          # enable the provider; false → keep the current Deny behavior
+kyuubi.authentication.jwt.password.user.aliases=token    # users treated as placeholders, comma-separated
 ```
 
-Cả hai transport dùng chung hai key này. Không thêm key riêng cho từng transport.
+Both transports share these two keys. Do not add separate keys per transport.
 
-### B2.3 Đường đi của bearer trên HTTP
+### B2.3 Bearer path on HTTP
 
-- Giữ `BearerAuthenticationHandler` hiện có. Refactor để Bearer và Basic-với-JWT gọi **một** hàm verify + một hàm resolve username. Không để hai bản copy logic.
-- Thứ tự xử lý trên HTTP: có header `Bearer` → đi đường bearer; có `Basic` → decode rồi gọi `JwtPasswordAuthenticationProvider`; không có header → trả 401 với `WWW-Authenticate: Basic realm="kyuubi", Bearer`.
+- Keep the existing `BearerAuthenticationHandler`. Refactor so that Bearer and Basic-with-JWT call **one** verify function + one username resolve function. Do not keep two copies of the logic.
+- Processing order on HTTP: `Bearer` header present → go the bearer path; `Basic` present → decode and call `JwtPasswordAuthenticationProvider`; no header → return 401 with `WWW-Authenticate: Basic realm="kyuubi", Bearer`.
 
-### B2.4 Path HTTP cho client kiểu Databricks (tuỳ chọn)
+### B2.4 HTTP path for Databricks-style clients (optional)
 
-- `kyuubi.frontend.thrift.http.path` hiện là `cliservice`. Kyuubi chỉ phục vụ một path. Để dbt `method: http` dùng được mà không sửa dbt, có hai lựa chọn, agent chọn một và ghi trong PR:
-  - **(a)** Đặt `kyuubi.frontend.thrift.http.path=sql/protocolv1/o/0/kyuubi`. Beeline/JDBC khác phải đổi `httpPath` theo. Không sửa code.
-  - **(b)** Sửa `ThriftHttpFrontendService` để nhận thêm danh sách path phụ (`kyuubi.frontend.thrift.http.path.aliases`) map về cùng servlet. Giữ `cliservice` cho client cũ. Nhiều code hơn.
-- dbt `method: http` ép `https://`, nên nếu đi lựa chọn này phải bật TLS cho THRIFT_HTTP (`kyuubi.frontend.thrift.http.use.SSL=true` + keystore) hoặc đặt ingress TLS trước Kyuubi. Khuyến nghị cho dbt: **dùng `method: thrift` trên THRIFT_BINARY in-cluster** (mục B5), tránh phải dựng TLS.
+- `kyuubi.frontend.thrift.http.path` is currently `cliservice`. Kyuubi only serves one path. To let dbt `method: http` work without changing dbt, there are two options; the agent picks one and writes it in the PR:
+  - **(a)** Set `kyuubi.frontend.thrift.http.path=sql/protocolv1/o/0/kyuubi`. Other Beeline/JDBC clients must change `httpPath` to match. No code change.
+  - **(b)** Change `ThriftHttpFrontendService` to accept an extra list of alias paths (`kyuubi.frontend.thrift.http.path.aliases`) mapped to the same servlet. Keep `cliservice` for old clients. More code.
+- dbt `method: http` forces `https://`, so if you take this option you must enable TLS for THRIFT_HTTP (`kyuubi.frontend.thrift.http.use.SSL=true` + keystore) or put a TLS ingress in front of Kyuubi. Recommendation for dbt: **use `method: thrift` on in-cluster THRIFT_BINARY** (section B5), to avoid setting up TLS.
 
-### B2.5 Bảo mật
+### B2.5 Security
 
-- Token nằm trong trường password nên đi qua dây như mật khẩu. In-cluster qua Service ClusterIP: chấp nhận. Mở ra ngoài cluster (NodePort/ingress): **bắt buộc TLS** cho transport tương ứng.
-- Token Keycloak mặc định sống 5 phút. Kyuubi chỉ verify lúc `OpenSession`, phiên mở rồi không bị cắt khi token hết hạn. Nhưng client tạo kết nối mới (dbt mỗi thread, reconnect) sẽ fail nếu token đã hết hạn → xem B5 về lifespan.
+- The token is in the password field, so it goes over the wire like a password. In-cluster through a ClusterIP Service: acceptable. Exposed outside the cluster (NodePort/ingress): **TLS is required** for that transport.
+- A Keycloak token lives 5 minutes by default. Kyuubi only verifies at `OpenSession`; an open session is not cut when the token expires. But a client creating a new connection (dbt per thread, reconnect) will fail if the token has expired → see B5 about lifespan.
 
-## B3. Các bước cho repo Kyuubi custom (bổ sung sau Bước 4 của Phần A)
+## B3. Steps for the custom Kyuubi repo (added after Step 4 of Part A)
 
-### Bước 5. Tìm điểm cắm
+### Step 5. Find the plug-in point
 
 ```bash
 grep -rn "DenyPasswordAuthenticationProvider" --include=*.scala --include=*.java .
 grep -rn "PasswdAuthenticationProvider\|AuthenticationProviderFactory" --include=*.scala .
 grep -rn "BasicAuthenticationHandler\|BearerAuthenticationHandler\|AuthenticationFilter" --include=*.scala .
 grep -rn "thrift.http.path\|THRIFT_HTTP_PATH" --include=*.scala .
-# Bản cũ còn UI (tag trước v0.0-operator, hoặc tag tangerinee/kyuubi-custom:v4.1 của release values-oidc.yaml): provider nào nhận token qua PLAIN?
+# Old version with UI (tag before v0.0-operator, or tag tangerinee/kyuubi-custom:v4.1 of release values-oidc.yaml): which provider accepts the token over PLAIN?
 git log --all --oneline -- '*AuthenticationProvider*' | head
-grep -rn "oidcClientSecret\|oidc" --include=*.java --include=*.scala <thư mục Kyuubi JDBC driver> | head
+grep -rn "oidcClientSecret\|oidc" --include=*.java --include=*.scala <Kyuubi JDBC driver dir> | head
 ```
 
-Xác định: nơi `AuthenticationProviderFactory` chọn provider theo `kyuubi.authentication`, class handler Basic/Bearer trên HTTP, nơi verify JWT của Bearer (để tái dùng).
+Find: where `AuthenticationProviderFactory` picks the provider based on `kyuubi.authentication`, the Basic/Bearer handler classes on HTTP, and where the Bearer path verifies the JWT (to reuse it).
 
-**Giữ tương thích với Kyuubi JDBC driver (DBeaver):** đọc code driver phần OIDC (`oidcClientSecret` và các tham số liên quan) để biết driver đặt gì vào `user` và `password` khi mở phiên (thường user = `preferred_username` hoặc rỗng, password = access token thô; có thể có tiền tố). Provider mới phải nhận đúng định dạng đó để DBeaver chạy lại **mà không đổi driver**. Nếu driver gửi dạng khác JWT thô (ví dụ `Bearer <token>`), thêm bước strip tiền tố trước khi verify và ghi rõ trong PR.
+**Keep compatibility with the Kyuubi JDBC driver (DBeaver):** read the driver's OIDC code (`oidcClientSecret` and related parameters) to learn what the driver puts in `user` and `password` when opening a session (usually user = `preferred_username` or empty, password = raw access token; there may be a prefix). The new provider must accept exactly that format so DBeaver works again **without changing the driver**. If the driver sends something other than a raw JWT (for example `Bearer <token>`), add a step to strip the prefix before verifying, and write it clearly in the PR.
 
-### Bước 6. Tách verifier dùng chung
+### Step 6. Extract a shared verifier
 
-- Đưa verify JWT + resolve username ra một class dùng chung (ví dụ `JwtTokenVerifier`), khởi tạo một lần từ `KyuubiConf`, cache JWKS như hiện tại.
-- `BearerAuthenticationHandler` và provider mới cùng gọi class này.
+- Move JWT verify + username resolve into a shared class (for example `JwtTokenVerifier`), created once from `KyuubiConf`, caching the JWKS as now.
+- `BearerAuthenticationHandler` and the new provider both call this class.
 
-### Bước 7. Viết `JwtPasswordAuthenticationProvider`
+### Step 7. Write `JwtPasswordAuthenticationProvider`
 
-- Theo B2.1. Đăng ký trong factory: khi `kyuubi.authentication=OIDC` và `jwt.password.enabled=true` → provider mới; `false` → `DenyPasswordAuthenticationProvider` như cũ.
-- Đảm bảo identity phiên dùng `tokenUser`: kiểm tra chỗ Kyuubi lấy `realUser`/`sessionUser` sau SASL PLAIN. Nếu framework lấy từ `user` của SASL thì cần hook để trả về username đã resolve từ token.
+- Follow B2.1. Register it in the factory: when `kyuubi.authentication=OIDC` and `jwt.password.enabled=true` → new provider; `false` → `DenyPasswordAuthenticationProvider` as before.
+- Make sure the session identity uses `tokenUser`: check where Kyuubi takes `realUser`/`sessionUser` after SASL PLAIN. If the framework takes it from the SASL `user`, a hook is needed to return the username resolved from the token.
 
-### Bước 8. Config entries mới
+### Step 8. New config entries
 
-- `kyuubi.authentication.jwt.password.enabled` (boolean, mặc định `true`).
-- `kyuubi.authentication.jwt.password.user.aliases` (string, mặc định `token`, parse như danh sách issuer).
-- Tuỳ chọn (b) ở B2.4: `kyuubi.frontend.thrift.http.path.aliases`.
+- `kyuubi.authentication.jwt.password.enabled` (boolean, default `true`).
+- `kyuubi.authentication.jwt.password.user.aliases` (string, default `token`, parsed like the issuer list).
+- Option (b) in B2.4: `kyuubi.frontend.thrift.http.path.aliases`.
 
-### Bước 9. Unit test bổ sung
+### Step 9. Additional unit tests
 
-1. password là JWT hợp lệ, user rỗng → pass, identity = `preferred_username`.
-2. password JWT hợp lệ, user = `token` → pass, identity = `preferred_username`.
-3. password JWT hợp lệ, user = đúng `preferred_username` → pass.
-4. password JWT hợp lệ, user khác → fail, log WARN mismatch.
-5. password không phải JWT (`abc`, rỗng, `a.b`) → fail với thông báo Deny, **không** gọi JWKS.
-6. password JWT sai chữ ký / sai `aud` / hết hạn / `iss` ngoài danh sách → fail.
-7. `jwt.password.enabled=false` → mọi password đều fail như hiện tại.
-8. HTTP: request `Basic base64("token:<JWT>")` → 200 OpenSession; `Bearer <JWT>` vẫn 200; không header → 401 kèm `WWW-Authenticate`.
-9. Nếu làm B2.4 (b): request tới path alias và path gốc đều đến cùng servlet.
+1. password is a valid JWT, user empty → pass, identity = `preferred_username`.
+2. password valid JWT, user = `token` → pass, identity = `preferred_username`.
+3. password valid JWT, user = the exact `preferred_username` → pass.
+4. password valid JWT, different user → fail, WARN mismatch log.
+5. password not a JWT (`abc`, empty, `a.b`) → fail with the Deny message, **without** calling JWKS.
+6. password JWT with wrong signature / wrong `aud` / expired / `iss` outside the list → fail.
+7. `jwt.password.enabled=false` → every password fails as now.
+8. HTTP: request `Basic base64("token:<JWT>")` → 200 OpenSession; `Bearer <JWT>` still 200; no header → 401 with `WWW-Authenticate`.
+9. If B2.4 (b) is done: requests to the alias path and the original path both reach the same servlet.
 
-### Bước 10. Build image
+### Step 10. Build the image
 
-Gộp chung với Phần A, tag `v0.1-operator`.
+Combined with Part A, tag `v0.1-operator`.
 
-## B4. Helm values bổ sung
+## B4. Additional Helm values
 
 `kyuubi-helm/values-operator.yaml`:
 
-- Bật lại THRIFT_BINARY để dbt `method: thrift` dùng được:
+- Re-enable THRIFT_BINARY so dbt `method: thrift` can be used:
   ```yaml
   server:
     thriftBinary:
@@ -287,23 +290,23 @@ Gộp chung với Phần A, tag `v0.1-operator`.
       service:
         type: ClusterIP
   ```
-- Thêm vào block `kyuubi-defaults.conf`:
+- Add to the `kyuubi-defaults.conf` block:
   ```
   kyuubi.authentication.jwt.password.enabled=true
   kyuubi.authentication.jwt.password.user.aliases=token
   ```
-- Nếu chọn B2.4 (a): `kyuubi.frontend.thrift.http.path=sql/protocolv1/o/0/kyuubi` và cấu hình TLS cho THRIFT_HTTP.
-- Kiểm tra render:
+- If B2.4 (a) is chosen: `kyuubi.frontend.thrift.http.path=sql/protocolv1/o/0/kyuubi` and configure TLS for THRIFT_HTTP.
+- Check the render:
   ```bash
   /d/Driver/windows-amd64/helm template kyuubi-operator-experiment D:/vtnet/applications/kyuubi-helm -f D:/vtnet/applications/kyuubi-helm/values-operator.yaml | grep -n "frontend.protocols\|jwt.password"
   ```
-  Kỳ vọng `kyuubi.frontend.protocols=REST,THRIFT_BINARY,THRIFT_HTTP`.
+  Expected `kyuubi.frontend.protocols=REST,THRIFT_BINARY,THRIFT_HTTP`.
 
-Không tự commit.
+Do not commit on your own.
 
-## B5. Phía dbt và Keycloak
+## B5. dbt and Keycloak side
 
-### dbt profile khuyến nghị (THRIFT_BINARY in-cluster, không cần TLS)
+### Recommended dbt profile (in-cluster THRIFT_BINARY, no TLS needed)
 
 ```yaml
 dev:
@@ -312,14 +315,14 @@ dev:
   host: kyuubi-operator-experiment-thrift-binary.kyuubi-operator-experiment.svc.cluster.local
   port: 10009
   schema: default
-  auth: LDAP            # PyHive dùng PLAIN cho LDAP; Kyuubi nhận user/password
+  auth: LDAP            # PyHive uses PLAIN for LDAP; Kyuubi accepts user/password
   user: token
   password: "{{ env_var('KYUUBI_TOKEN') }}"
   connect_retries: 3
   connect_timeout: 30
 ```
 
-Job lấy token trước khi chạy dbt (client credentials của client service-account, ví dụ `dbt-etl`):
+The job gets a token before running dbt (client credentials of the service-account client, for example `dbt-etl`):
 
 ```bash
 export KYUUBI_TOKEN=$(curl -s -X POST http://keycloak-service.keycloak-prod.svc.cluster.local:8080/realms/lakehouse/protocol/openid-connect/token \
@@ -327,15 +330,15 @@ export KYUUBI_TOKEN=$(curl -s -X POST http://keycloak-service.keycloak-prod.svc.
 dbt run --target dev
 ```
 
-Issuer của token này là URL in-cluster, hợp lệ nhờ danh sách issuer ở Phần A.
+The issuer of this token is the in-cluster URL, which is valid thanks to the issuer list in Part A.
 
-### dbt profile tuỳ chọn (THRIFT_HTTP, chỉ khi đã làm B2.4 + TLS)
+### Optional dbt profile (THRIFT_HTTP, only after B2.4 + TLS are done)
 
 ```yaml
 dev:
   type: spark
   method: http
-  host: <host TLS của kyuubi thrift http>
+  host: <TLS host of kyuubi thrift http>
   port: 443
   schema: default
   organization: "0"
@@ -345,44 +348,44 @@ dev:
 
 ### Keycloak (Admin Console, realm `lakehouse`)
 
-- Client `dbt-etl`: Client authentication ON, Service accounts roles ON, Standard flow OFF. Thêm mapper **Audience** → Included Client Audience = `kyuubi`.
-- Client `dbt-etl` → Advanced → **Access Token Lifespan**: đặt lớn hơn thời gian chạy dbt dài nhất (ví dụ 2h) để kết nối mới giữa chừng không fail. Chỉ override ở client này, không đổi realm.
-- Service account roles: gán role/group tương ứng để Ranger authz nhận user `service-account-dbt-etl`.
+- Client `dbt-etl`: Client authentication ON, Service accounts roles ON, Standard flow OFF. Add an **Audience** mapper → Included Client Audience = `kyuubi`.
+- Client `dbt-etl` → Advanced → **Access Token Lifespan**: set it longer than the longest dbt run (for example 2h) so new connections in the middle do not fail. Only override it on this client, do not change the realm.
+- Service account roles: assign the matching role/group so Ranger authz recognizes the user `service-account-dbt-etl`.
 
-## B6. Kiểm chứng bổ sung
+## B6. Additional verification
 
-1. **Binary + password JWT**:
+1. **Binary + JWT password**:
    ```bash
    beeline -u "jdbc:hive2://kyuubi-operator-experiment-thrift-binary.kyuubi-operator-experiment:10009/default" -n token -p "$(cat tok_incluster)" -e "select current_user()"
    ```
-   Kỳ vọng trả `service-account-dbt-etl` (hoặc `preferred_username` của token), không phải `token`.
+   Expected to return `service-account-dbt-etl` (or the token's `preferred_username`), not `token`.
 2. **HTTP + Basic JWT**:
    ```bash
    beeline -u "jdbc:hive2://kyuubi-operator-experiment-thrift-http.kyuubi-operator-experiment:10010/default;transportMode=http;httpPath=cliservice" -n token -p "$(cat tok_ip)" -e "select current_user()"
    ```
-3. **HTTP + Bearer** (giữ hoạt động):
+3. **HTTP + Bearer** (keeps working):
    ```bash
    beeline -u "jdbc:hive2://kyuubi-operator-experiment-thrift-http.kyuubi-operator-experiment:10010/default;transportMode=http;httpPath=cliservice;http.header.Authorization=Bearer $(cat tok_ip)" -e "select 1"
    ```
-4. **Negative**: binary với `-n token -p matkhauthuong` → bị từ chối với thông báo Deny; user khác subject (`-n alice -p <JWT của bob>`) → bị từ chối.
-5. Lặp 1 và 2 với token lấy qua từng đường có trong danh sách issuer.
-6. Chạy job dbt `TestSparkETL` với profile `method: thrift` ở B5 → pass.
-7. **SSA**: hai kết nối THRIFT_BINARY mở phiên được, biến môi trường dựng ra đúng; REST API trả 200 với Bearer.
-8. **DBeaver**: kết nối JDBC OIDC qua THRIFT_BINARY chạy lại như trước khi đổi image, không đổi driver.
-9. Log Kyuubi: không có stack trace; có WARN cho các case negative.
+4. **Negative**: binary with `-n token -p plainpassword` → rejected with the Deny message; a user different from the subject (`-n alice -p <bob's JWT>`) → rejected.
+5. Repeat 1 and 2 with tokens obtained through each path in the issuer list.
+6. Run the dbt job `TestSparkETL` with the `method: thrift` profile in B5 → pass.
+7. **SSA**: the two THRIFT_BINARY connections can open sessions, and the environment variables are built correctly; the REST API returns 200 with Bearer.
+8. **DBeaver**: the JDBC OIDC connection over THRIFT_BINARY works again as before the image change, without changing the driver.
+9. Kyuubi logs: no stack traces; WARN lines for the negative cases.
 
-## B7. Rollback bổ sung
+## B7. Additional rollback
 
-- `kyuubi.authentication.jwt.password.enabled=false` đưa về hành vi Deny mà không cần đổi image.
-- Rollback image về `v0.0-operator` thì phải tắt lại `thriftBinary.enabled` (image cũ chặn PLAIN) và bỏ hai key `jwt.password.*`.
+- `kyuubi.authentication.jwt.password.enabled=false` goes back to the Deny behavior without changing the image.
+- If the image is rolled back to `v0.0-operator`, you must turn `thriftBinary.enabled` off again (the old image blocks PLAIN) and remove the two `jwt.password.*` keys.
 
-## B8. Tiêu chí hoàn thành bổ sung
+## B8. Additional done criteria
 
-- [ ] `JwtPasswordAuthenticationProvider` thay `Deny...`, bật/tắt bằng `jwt.password.enabled`, unit test Bước 9 pass.
-- [ ] Bearer và Basic trên HTTP dùng chung một verifier.
-- [ ] Identity phiên luôn là `preferred_username` của token; `current_user()` xác nhận.
-- [ ] Values bật cả THRIFT_BINARY và THRIFT_HTTP, render đúng, chưa commit.
-- [ ] 9 bước kiểm chứng B6 pass với token của từng đường trong danh sách issuer.
-- [ ] dbt chạy qua với profile `method: thrift` + password = JWT.
-- [ ] SSA và DBeaver nối lại được qua THRIFT_BINARY mà không đổi cấu hình phía client ngoài password = JWT.
+- [ ] `JwtPasswordAuthenticationProvider` replaces `Deny...`, turned on/off with `jwt.password.enabled`, Step 9 unit tests pass.
+- [ ] Bearer and Basic on HTTP share one verifier.
+- [ ] The session identity is always the token's `preferred_username`; `current_user()` confirms it.
+- [ ] Values enable both THRIFT_BINARY and THRIFT_HTTP, render correctly, not committed yet.
+- [ ] The 9 verification steps in B6 pass with tokens from each path in the issuer list.
+- [ ] dbt runs through with the `method: thrift` profile + password = JWT.
+- [ ] SSA and DBeaver can reconnect over THRIFT_BINARY without changing client-side config other than password = JWT.
 

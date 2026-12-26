@@ -203,5 +203,22 @@ ranger.plugin.starrocks.authorize.in.single.call=true
 ranger.plugin.starrocks.use.usergroups.from.userstore.enabled=true
 ```
 
+Spark statements map to StarRocks privileges as follows:
+
+| Spark statement | Resource | Access type |
+|---|---|---|
+| `SELECT`, `DESCRIBE`, `SHOW CREATE TABLE`, `SHOW COLUMNS`, `SHOW PARTITIONS`, `ANALYZE` | table or column | `select` |
+| `INSERT`, `INSERT OVERWRITE`, `LOAD DATA` | table | `insert` |
+| `UPDATE`, `TRUNCATE` | table | `update` |
+| `DELETE` | table | `delete` |
+| `CREATE DATABASE` | catalog | `create database` |
+| `CREATE TABLE`, `CREATE TABLE AS SELECT` / `CREATE VIEW` / `CREATE FUNCTION` | database | `create table` / `create view` / `create function` |
+| `ALTER DATABASE` / `ALTER TABLE` / `ALTER VIEW` | database / table / view | `alter` |
+| `DROP DATABASE` / `TABLE` / `VIEW` / `FUNCTION` | same object | `drop` |
+| Calling a function, `DESCRIBE FUNCTION` | function | `usage` |
+| `SHOW DATABASES`, `SHOW TABLES`, `USE`, `SHOW FUNCTIONS` | database / function | any access |
+
 StarRocks mode fails closed for Spark URI/path privileges, `ADD JAR`/`ADD FILE`, index operations,
-and materialized-view operations that cannot be represented by the supported privilege objects.
+`RELOAD FUNCTION`, and materialized-view operations that cannot be represented by the supported
+privilege objects. These fail with `Unsupported authorization operation [<op>] for Ranger service
+type [starrocks]`.

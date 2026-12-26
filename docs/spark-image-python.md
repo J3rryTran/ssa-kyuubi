@@ -18,138 +18,131 @@
 # Python in the Spark engine image
 
 Notebook Python cells run **inside the Spark engine**, on the driver, through the worker Kyuubi
-already ships (`kyuubi.operation.language=PYTHON`). The Kyuubi server itself no longer contains a
-Python interpreter, so everything a notebook can import has to be present in the **Spark image**.
+already ships (`kyuubi.operation.language=PYTHON`). The Kyuubi server itself contains no Python
+interpreter, so everything a notebook can import has to be present in the **Spark image**.
 
-This repository builds that image with `bin/build-spark-image.sh` and
-`docker/python-for-notebook/Dockerfile.spark-py310`. The runtime contract is Python **3.10**
-on both the driver and executors, with **Debian 12 (Bookworm)** as the base. The default output
-tag is `3.5.5-py310-bookworm-r1`.
+The image is built by `bin/build-spark-image.sh`. Driver and executors run the same image, with
+Python **3.11.18** on **Debian 12 (Bookworm)**, Java 17, and Spark running as user `spark`
+(uid 185).
 
-## 1. Interpreter and libraries
+## 1. What the image contains
 
-The Dockerfile and build script select the same digest-pinned base:
+Two Spark versions are supported. `-V` selects one:
 
-```text
-python:3.10-slim-bookworm@sha256:5be5aaecb962a41567bc8041f1e9e3432cb085b037fe057f9a562630b2e4b370
-```
+| | 3.5.5 (default) | 4.1.4 |
+|---|---|---|
+| Dockerfile | `docker/python-for-notebook/Dockerfile.spark-355` | `docker/python-for-notebook/Dockerfile.spark-414` |
+| Spark home from | `apache/spark:3.5.5` | `apache/spark:4.1.4` |
+| Extra jars from | `spark/pom-spark-355.xml` | `spark/pom-spark-414.xml` |
+| Scala | 2.12 | 2.13 |
+| Hive jars | 3.1.3 | 4.1.0 |
+| Gluten (Velox bundle) | 1.7.0 | 1.8.0 |
+| Default tag | `3.5.5-py311-bookworm-r1` | `4.1.4-py311-bookworm-r1` |
 
-On 2026-11-19 the public registry index and selected child/config content hashes were verified
-directly. The linux/amd64 child is
-`sha256:db6ee5170ebce0f4d165af242e8e77addc08bd9ffc37e8b1815752cf027aa4f8`, and its image config
-reports Python 3.10.22. The pinned index prevents future tag changes from silently changing the
-base. A digest pin does not automatically pick up security updates; refresh it deliberately and
-repeat verification when maintaining this image.
+The build is multi-stage:
 
-An early build check requires Debian `VERSION_ID=12`, `/usr/local/bin/python3.10` and working
-pip before installing OS dependencies. Direct Docker builds with a custom `PYTHON_IMAGE` must
-still satisfy this contract. Changing the Spark base does not change the host OS or the
-Gateway/Notebook base images. The Java stage remains unchanged.
+1. **jars**: Maven runs the pom and downloads the extra jars from Maven Central (Hive, Iceberg,
+   hadoop-aws and AWS SDK, StarRocks, Solr, Calcite, GraalVM JS, OpenLineage, kafka-clients).
+   The Gluten tarball comes from `archive.apache.org` through `spark/fetch-apache.sh` (parallel,
+   resumable, sha512-verified, kept in a BuildKit cache), and its `gluten-velox-bundle-*.jar` is
+   added to the same set.
+2. **spark**: only `/opt/spark`, `entrypoint.sh` and `decom.sh` are taken from the official Spark
+   image, not its OS, Java or Python. `R`, `data`, `examples` and `tests` are removed. The bundled
+   Hive jars are replaced by the ones from the pom; `hive-storage-api` (and `hive-service-rpc` on
+   4.1.4) are kept. The entrypoint is patched so it does not switch user with `gosu`.
+3. **hadoop**: `/opt/hadoop` (configuration and `lib/native`) is copied from the data-only image
+   built by `build/build-hadoop-image.sh -r <registry>`. Default `<registry>/hadoop:3.3.4`,
+   override with `-H <image>`.
+4. **final**: `python:3.11.18-slim-bookworm` (digest-pinned), Java 17 from the Java base image,
+   the Spark home, Kyuubi jars, Hadoop, and OS packages (`tini`, `krb5-user`, `procps`, ...).
 
-This selects the distro for the Gluten/Velox PoC. The optional `--gluten`/`--gluten-jar` builder
-flags now package a pinned candidate in a private directory, without enabling the plugin.
-They do not certify the native loader or replace the deployed Spark image. Native dependencies
-and OFF/ON workloads still need testing. OS packages installed later by apt are not
-snapshot-pinned by the base digest.
+Gluten is always in `$SPARK_HOME/jars`, but it is **not enabled** by the image. Enabling it
+(`spark.plugins`, off-heap memory, ...) is decided per engine at runtime.
 
-Python 3.10 reached upstream end-of-life in October 2026; compatibility with the existing
-deployment is not a claim of production security support. See the
-[Python lifecycle](https://devguide.python.org/versions/).
+If they have been built, the Kyuubi Spark AuthZ shaded jar and the Spark SQL engine jar of the
+matching Scala version (`*_2.12-1.10.3.jar` for 3.5.5, `*_2.13-1.10.3.jar` for 4.1.4) are copied
+into `$SPARK_HOME/jars`.
 
-The scientific-package installation block is currently **commented out** in the Dockerfile.
-Changing the interpreter does not install or certify the packages in `python-requirements.txt`.
-Some historical pins may require newer Python or may be unavailable on the configured index;
-audit their `Requires-Python` metadata and dependencies before enabling that block. A package
-version such as `matplotlib==3.11.1` is not the Python interpreter version and must not be
-mechanically changed to `3.10`.
+An early build step checks Debian `VERSION_ID=12`, `/usr/local/bin/python3.11` version 3.11.18
+and working pip. A custom `PYTHON_IMAGE` must satisfy the same contract. The digest pin keeps the
+base stable but does not pick up security updates by itself; refresh it deliberately.
 
-**Installing behind an internal mirror.** Pass the address at build time rather than writing it
-into the Dockerfile, so the same file works in every environment:
+## 2. Python libraries
+
+`python-requirements.txt` is copied into the build context, but the Dockerfiles currently **do not
+install it**. Only the standard library and pip are available until a `pip install` step is added.
+When adding one, pass an internal mirror at build time instead of writing it into the Dockerfile:
 
 ```dockerfile
 ARG PIP_INDEX_URL=
 ARG PIP_TRUSTED_HOST=
-RUN /usr/local/bin/python3.10 -m pip install --no-cache-dir \
+COPY python-requirements.txt /tmp/python-requirements.txt
+RUN /usr/local/bin/python3.11 -m pip install --no-cache-dir \
       ${PIP_INDEX_URL:+--index-url $PIP_INDEX_URL} \
       ${PIP_TRUSTED_HOST:+--trusted-host $PIP_TRUSTED_HOST} \
-      pandas numpy pyarrow matplotlib
+      -r /tmp/python-requirements.txt
 ```
 
-Empty build args fall back to pip's defaults, which is what an environment that reaches the index
-directly wants.
+Check each pinned package against Python 3.11 before enabling it.
 
-`pyspark` itself must **not** be installed with pip. The engine puts `$SPARK_HOME/python` on the
-path, and a pip-installed `pyspark` of a different version silently shadows it.
+`pyspark` must **not** be installed with pip. The engine puts `$SPARK_HOME/python` on the path, and
+a pip-installed `pyspark` of a different version silently shadows it. Remove the `pyspark` pin from
+`python-requirements.txt` before installing it.
 
-## 2. Environment variables
+## 3. Environment variables
 
-Driver and executors run the same image, so setting these once keeps both sides on one interpreter
-— a mismatch fails the job at the first UDF rather than at build time:
+The image sets:
 
 ```dockerfile
-ENV PYSPARK_PYTHON=/usr/local/bin/python3.10
-ENV PYSPARK_DRIVER_PYTHON=/usr/local/bin/python3.10
+ENV PYSPARK_PYTHON=/usr/local/bin/python3.11
+ENV PYSPARK_DRIVER_PYTHON=/usr/local/bin/python3.11
 ENV MPLBACKEND=Agg
 ```
 
+Driver and executors use one interpreter, so a version mismatch cannot fail the first UDF.
 `MPLBACKEND=Agg` matters because the driver has no display; without it matplotlib picks an
 interactive backend and the first plot call raises.
 
-## 3. Build and verify
+Other variables: `JAVA_HOME=/opt/java17`, `SPARK_HOME=/opt/spark`, `HADOOP_HOME=/opt/hadoop`,
+`HADOOP_CONF_DIR` and `YARN_CONF_DIR` (`/opt/hadoop/conf`), `LD_LIBRARY_PATH=/opt/hadoop/lib/native`,
+and Kerberos settings in `JAVA_TOOL_OPTIONS`.
 
-Source checks and Task 1 offline tests (no Docker daemon, downloads or native loading):
+## 4. Build and verify
 
-```bash
-bash -n bin/build-spark-image.sh
-grep -n 'PYTHON_IMAGE=' bin/build-spark-image.sh docker/python-for-notebook/Dockerfile.spark-py310
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover \
-  -s docker/python-for-notebook/tests -p 'test_gluten_packaging.py' -v
-```
-
-The Spark home starts from `/opt/spark` of the official image `apache/spark:3.5.5-java17-python3` (override with
-`-S <image>`); `spark/pom-spark-355.xml` then swaps the Hive 2.3.9 jars for Hive 3.1.3 and adds Gluten and the other
-extra jars. Only `/opt/spark` (and `entrypoint.sh`, `decom.sh`) is taken from that image, not its OS, Java or Python.
-`-s` below overrides it with a local Spark home. Hadoop (`/opt/hadoop`, incl. `lib/native`) is copied from the
-data-only Hadoop image built by `build/build-hadoop-image.sh -r <registry>` (default `<registry>/hadoop:3.3.4`,
-override with `-H <image>`). The Gluten tarball comes from `https://archive.apache.org/dist` via
-`spark/fetch-apache.sh` (parallel, resumable, sha512-verified, kept in a BuildKit cache). To assemble the Spark home
-locally from an unpacked Spark distribution:
+Build the Hadoop image first, then the Spark image:
 
 ```bash
-build/apache-maven-3.9.11/bin/mvn -f spark/pom-spark-355.xml clean package \
-  -Dspark.dist.dir=/path/to/spark-3.5.5-bin-hadoop3   # -> spark/target/spark-home
+build/build-hadoop-image.sh -r <registry>
+bin/build-spark-image.sh -r <registry> -i <image-name> -t <tag>             # Spark 3.5.5
+bin/build-spark-image.sh -V 4.1.4 -r <registry> -i <image-name> -t <tag>    # Spark 4.1.4
 ```
 
-Build a new Spark image without replacing an existing tag:
+| Option | Default | Description |
+|---|---|---|
+| `-r <registry>` | `docker.io/j3rrytran` | Registry |
+| `-i <name>` | `spark-img` | Image name |
+| `-V <version>` | `3.5.5` | `3.5.5` or `4.1.4` |
+| `-t <tag>` | `<version>-py311-bookworm-r1` | Tag. Use a new tag rather than replacing a deployed one |
+| `-S <image>` | `apache/spark:<version>` | Image to take `/opt/spark` from |
+| `-H <image>` | `<registry>/hadoop:3.3.4` | Image to take `/opt/hadoop` from |
+| `-n` | off | `--no-cache` |
+
+Extra Maven arguments can be passed with the `MVN_ARGS` environment variable.
+
+Quick check of a built image:
 
 ```bash
-export SPARK_TAG="3.5.5-py310-bookworm-$(date +%Y%m%d%H%M%S)"
-bash bin/build-spark-image.sh \
-  -r localhost -i kyuubi-spark-engine -t "$SPARK_TAG" \
-  -s /root/kyuubi-custom/spark/target/spark-home
-
-docker run --rm --network none \
-  --entrypoint /bin/sh \
-  "localhost/kyuubi-spark-engine:$SPARK_TAG" \
-  -ec '. /etc/os-release; test "$ID" = "debian"; test "$VERSION_ID" = "12"; \
-       printf "%s\n" "$PRETTY_NAME"; \
-       /usr/local/bin/python3.10 -c "import sys; assert sys.version_info[:2] == (3, 10), sys.version; print(sys.version)"'
+docker run --rm --network none --entrypoint /bin/sh <registry>/<image-name>:<tag> -ec '
+  . /etc/os-release; test "$VERSION_ID" = "12"
+  /usr/local/bin/python3.11 -c "import sys; print(sys.version)"
+  ls $SPARK_HOME/jars | grep -E "gluten-velox-bundle|hive-exec|iceberg-spark-runtime"
+  id'
 ```
 
-Use local Spark/Hadoop paths appropriate to your environment. This only builds/verifies the
-Spark image; import and update the configured Spark image reference explicitly when ready.
-Existing engines keep their old containers; new engines must be started to use the new image.
-No Kyuubi distribution, Gateway image or Notebook image rebuild is required solely for this
-interpreter change. Before rollout, also verify a real Python cell and a Python UDF on executors;
-the version command above is not an executor integration test.
+This only checks the image content. Before rollout, run a real Python cell and a Python UDF on
+executors. Existing engines keep their old containers; only new engines use a new image.
 
-For the optional Gluten candidate, build/native/local/Kubernetes smoke commands are in the
-[Task 1 handoff](../plans/TASK1_ENGINE_PROFILE_GLUTEN_VELOX_HANDOFF.md). Without an explicit
-tag, `--gluten` selects `3.5.5-py310-bookworm-gluten1.6.0-r1`, separate from the plain default.
-Keep an existing vanilla image for comparison. This task does not change the image USER or
-WORKDIR and does not add UID 185; optional non-root testing uses `--user nobody --workdir /tmp`.
-
-## 4. Notes for whoever owns the Helm chart
+## 5. Notes for whoever owns the Helm chart
 
 These are chart-side, deliberately not changed in this repository.
 
@@ -162,7 +155,7 @@ These are chart-side, deliberately not changed in this repository.
 - **Warn users about `.toPandas()`.** It pulls the whole result into the driver. Tell people to
   `.limit()` first, especially before plotting.
 
-## 5. What a notebook user can rely on
+## 6. What a notebook user can rely on
 
 Behaviour below follows from the engine's worker (`execute_python.py`), not from configuration:
 

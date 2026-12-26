@@ -1,5 +1,7 @@
 # Plan: Configurable StarRocks Ranger Mode for Kyuubi Spark AuthZ
 
+> Status: **done.** Implemented in `RangerServiceProfile` / `StarRocksRangerServiceProfile`. User docs: `docs/security/authorization/spark/install.md` (Using a StarRocks Ranger Service) and `overview.rst`.
+
 ## Summary
 
 Implement an optional StarRocks Ranger authorization mode for

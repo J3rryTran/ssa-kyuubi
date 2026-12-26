@@ -1,0 +1,87 @@
+ARG JAVA_IMAGE=trungtmba11093/java_env:java17-v0
+ARG PYTHON_IMAGE=python:3.11.18-slim-bookworm@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1
+ARG SPARK_IMAGE=apache/spark:4.1.4
+ARG MAVEN_IMAGE=maven:3.9-eclipse-temurin-17
+ARG HADOOP_IMAGE=docker.io/j3rrytran/hadoop:3.3.4
+
+FROM ${MAVEN_IMAGE} AS jars
+ARG MVN_ARGS=""
+COPY spark-pom/ /build/
+RUN --mount=type=cache,target=/root/.m2 \
+    --mount=type=cache,target=/root/.cache/apache-dist \
+    mvn -B -f /build/pom-spark-414.xml clean package ${MVN_ARGS} && \
+    cp -a /build/target/jars /jars
+
+FROM ${SPARK_IMAGE} AS spark
+
+USER root
+RUN rm -rf /opt/spark/R /opt/spark/data /opt/spark/examples /opt/spark/tests && \
+    find /opt/spark/jars -name 'hive-*.jar' ! -name 'hive-storage-api-*.jar' ! -name 'hive-service-rpc-*.jar' -delete
+COPY --from=jars /jars/ /opt/spark/jars/
+RUN sed -i 's/exec $(switch_spark_if_root) /exec /' /opt/entrypoint.sh && \
+    ! grep -q 'exec $(switch_spark_if_root)' /opt/entrypoint.sh
+
+FROM ${HADOOP_IMAGE} AS hadoop
+FROM ${JAVA_IMAGE} AS java17
+FROM ${PYTHON_IMAGE}
+
+RUN . /etc/os-release && \
+    test "$ID" = "debian" && test "$VERSION_ID" = "12" && \
+    /usr/local/bin/python3.11 -c 'import sys; assert sys.version_info[:3] == (3, 11, 18), sys.version' && \
+    /usr/local/bin/python3.11 -m pip --version
+
+RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' \
+      /etc/apt/sources.list.d/debian.sources && \
+    apt-get update -o Acquire::Retries=3 && \
+    apt-get install -y --no-install-recommends \
+        curl bash tini libc6 libpam-modules libnss3 \
+        procps net-tools ca-certificates unzip krb5-user && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=java17 /usr/bin/jdk-17.0.12 /opt/java17
+
+ENV JAVA_HOME=/opt/java17 \
+    SPARK_HOME=/opt/spark \
+    HADOOP_HOME=/opt/hadoop
+
+COPY --from=spark /opt/spark/ ${SPARK_HOME}/
+COPY --from=spark /opt/entrypoint.sh /opt/decom.sh /opt/
+COPY kyuubi-jars/ ${SPARK_HOME}/jars/
+COPY --from=hadoop /opt/hadoop/ ${HADOOP_HOME}/
+
+RUN groupadd -g 185 spark && \
+    useradd -u 185 -g spark -G root -m -s /bin/bash spark && \
+    mkdir -p ${SPARK_HOME}/work-dir && \
+    chown spark:root ${SPARK_HOME}/work-dir && \
+    chmod a+rx /opt/entrypoint.sh /opt/decom.sh && \
+    chmod g+w ${SPARK_HOME}/work-dir
+
+ENV SPARK_DIST_CLASSPATH=/opt/hadoop/conf
+
+ENV HADOOP_CONF_DIR=/opt/hadoop/conf \
+    YARN_CONF_DIR=/opt/hadoop/conf \
+    LD_LIBRARY_PATH=/opt/hadoop/lib/native \
+    PYTHON_HOME=/usr/local \
+    PATH="/opt/java17/bin:/opt/spark/bin:/opt/spark/sbin:/usr/local/bin:${PATH}" \
+    PYSPARK_PYTHON=/usr/local/bin/python3.11 \
+    PYSPARK_DRIVER_PYTHON=/usr/local/bin/python3.11 \
+    MPLBACKEND=Agg \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    JAVA_TOOL_OPTIONS="--add-opens=java.security.jgss/sun.security.krb5=ALL-UNNAMED \
+    --add-exports=java.security.jgss/sun.security.krb5=ALL-UNNAMED \
+    --add-opens=java.security.jgss/sun.security.jgss=ALL-UNNAMED \
+    -Dio.netty.tryReflectionSetAccessible=true \
+    --add-opens=java.base/java.nio=ALL-UNNAMED \
+    --add-opens=java.base/jdk.internal.misc=ALL-UNNAMED \
+    --add-opens=java.base/sun.nio.ch=ALL-UNNAMED \
+    -Djava.security.krb5.conf=/etc/krb5.conf \
+    -Djava.security.krb5.realm=KNAB.COM \
+    -Djava.security.krb5.kdc=krb5-kdc.hdfs.svc.cluster.local"
+
+WORKDIR ${SPARK_HOME}
+
+USER spark
+
+ENTRYPOINT ["/opt/entrypoint.sh"]
