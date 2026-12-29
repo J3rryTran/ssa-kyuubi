@@ -27,7 +27,8 @@ Options:
   -i <name>          Image name (default: hadoop, with --native: hadoop-native)
   -t <tag>           Image tag (default: the Hadoop version)
   -v <version>       Hadoop version = folder hadoop/<version>/ (default: ${HADOOP_VERSION})
-  --native [<path>]  Build the lib/native-only image instead of the whole distribution;
+  --native [<path>]  Build the lib/native-only image instead of the whole distribution
+                     (hadoop/<version>/ then only needs lib/native);
                      <path> = absolute dir inside the image for the libs
                      (default: /opt/hadoop/lib/native)
   -n                 Build with --no-cache
@@ -60,14 +61,24 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ ! -f "$HADOOP_DIR/$HADOOP_VERSION/bin/hadoop" ]]; then
-    echo "Hadoop distribution not found: $HADOOP_DIR/$HADOOP_VERSION (expected bin/hadoop)" >&2
-    exit 1
+if [[ "$NATIVE" == true ]]; then
+    # --native copies only lib/native, so the rest of the distribution is not needed
+    if [[ ! -d "$HADOOP_DIR/$HADOOP_VERSION/lib/native" ]]; then
+        echo "Hadoop native libs not found: $HADOOP_DIR/$HADOOP_VERSION/lib/native" >&2
+        exit 1
+    fi
+    LFS_CHECK_FILE="$(find "$HADOOP_DIR/$HADOOP_VERSION/lib/native" -maxdepth 1 -type f \
+        -name 'libhadoop.so*' | head -n 1)"
+else
+    if [[ ! -f "$HADOOP_DIR/$HADOOP_VERSION/bin/hadoop" ]]; then
+        echo "Hadoop distribution not found: $HADOOP_DIR/$HADOOP_VERSION (expected bin/hadoop)" >&2
+        exit 1
+    fi
+    LFS_CHECK_FILE="$HADOOP_DIR/$HADOOP_VERSION/share/hadoop/common/hadoop-common-$HADOOP_VERSION.jar"
 fi
-# Jars tracked by Git LFS must be real files, not pointers (run: git lfs pull)
-if head -c 100 "$HADOOP_DIR/$HADOOP_VERSION/share/hadoop/common/hadoop-common-$HADOOP_VERSION.jar" 2>/dev/null \
-        | grep -q "git-lfs"; then
-    echo "Hadoop jars are Git LFS pointers; run 'git lfs pull' first" >&2
+# Files tracked by Git LFS must be real files, not pointers (run: git lfs pull)
+if [[ -n "$LFS_CHECK_FILE" ]] && head -c 100 "$LFS_CHECK_FILE" 2>/dev/null | grep -q "git-lfs"; then
+    echo "Hadoop files are Git LFS pointers; run 'git lfs pull' first" >&2
     exit 1
 fi
 
