@@ -20,10 +20,10 @@
 
         <jars.dir>${project.build.directory}/jars</jars.dir>
 
-        <gluten.version>1.7.0</gluten.version>
+        <gluten.version>1.8.0</gluten.version>
         <gluten.archive.name>apache-gluten-${gluten.version}-bin-spark-3.5.tar.gz</gluten.archive.name>
         <gluten.archive.url>${apache.mirror}/gluten/${gluten.version}/${gluten.archive.name}</gluten.archive.url>
-        <gluten.archive.sha512>b48cb4dbb594301c83a91d46e03ae21eaeacb25d591e1c87d7d7446f0e727a721023a197815863bc9408734fbc29421bc83e16294c9924eccc4d097f9d7d01ab</gluten.archive.sha512>
+        <gluten.archive.sha512>85d35eb860b1f05f35aba0aa2626239e53a86c81c36cc525117d620471435db67a4073d0dc61d9f3c46267504149f751d2df728b2b5e565f0e4e769e64f45549</gluten.archive.sha512>
 
         <hive.version>3.1.3</hive.version>
 
@@ -37,6 +37,7 @@
         <graalvm.version>22.3.5</graalvm.version>
         <openlineage.version>1.55.0</openlineage.version>
         <kafka.clients.version>3.4.1</kafka.clients.version>
+        <celeborn.version>0.7.0</celeborn.version>
 
         <maven.plugin.dependency.version>3.6.1</maven.plugin.dependency.version>
         <maven.plugin.antrun.version>3.1.0</maven.plugin.antrun.version>
@@ -198,6 +199,12 @@
             <groupId>org.apache.kafka</groupId>
             <artifactId>kafka-clients</artifactId>
             <version>${kafka.clients.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.apache.celeborn</groupId>
+            <artifactId>celeborn-client-spark-3-shaded_2.12</artifactId>
+            <version>${celeborn.version}</version>
         </dependency>
     </dependencies>
 

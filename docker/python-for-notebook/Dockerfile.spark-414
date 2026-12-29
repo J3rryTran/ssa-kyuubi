@@ -15,8 +15,10 @@ RUN --mount=type=cache,target=/root/.m2 \
 FROM ${SPARK_IMAGE} AS spark
 
 USER root
-RUN rm -rf /opt/spark/R /opt/spark/data /opt/spark/examples /opt/spark/tests && \
-    find /opt/spark/jars -name 'hive-*.jar' ! -name 'hive-storage-api-*.jar' ! -name 'hive-service-rpc-*.jar' -delete
+RUN rm -rf /opt/spark/R /opt/spark/data /opt/spark/examples /opt/spark/tests \
+        /opt/spark/bin/*.cmd /opt/spark/bin/sparkR && \
+    find /opt/spark/jars \( -name 'hive-*.jar' ! -name 'hive-storage-api-*.jar' \
+        ! -name 'hive-service-rpc-*.jar' -o -name 'rocksdbjni-*.jar' \) -delete
 COPY --from=jars /jars/ /opt/spark/jars/
 RUN sed -i 's/exec $(switch_spark_if_root) /exec /' /opt/entrypoint.sh && \
     ! grep -q 'exec $(switch_spark_if_root)' /opt/entrypoint.sh

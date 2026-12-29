@@ -36,20 +36,22 @@ Two Spark versions are supported. `-V` selects one:
 | Extra jars from | `spark/pom-spark-355.xml` | `spark/pom-spark-414.xml` |
 | Scala | 2.12 | 2.13 |
 | Hive jars | 3.1.3 | 4.1.0 |
-| Gluten (Velox bundle) | 1.7.0 | 1.8.0 |
+| Gluten (Velox bundle) | 1.8.0 | 1.8.0 |
 | Default tag | `3.5.5-py311-bookworm-r1` | `4.1.4-py311-bookworm-r1` |
 
 The build is multi-stage:
 
 1. **jars**: Maven runs the pom and downloads the extra jars from Maven Central (Hive, Iceberg,
-   hadoop-aws and AWS SDK, StarRocks, Solr, Calcite, GraalVM JS, OpenLineage, kafka-clients).
+   hadoop-aws and AWS SDK, StarRocks, Solr, Calcite, GraalVM JS, OpenLineage, kafka-clients,
+   Celeborn client).
    The Gluten tarball comes from `archive.apache.org` through `spark/fetch-apache.sh` (parallel,
    resumable, sha512-verified, kept in a BuildKit cache), and its `gluten-velox-bundle-*.jar` is
    added to the same set.
 2. **spark**: only `/opt/spark`, `entrypoint.sh` and `decom.sh` are taken from the official Spark
-   image, not its OS, Java or Python. `R`, `data`, `examples` and `tests` are removed. The bundled
-   Hive jars are replaced by the ones from the pom; `hive-storage-api` (and `hive-service-rpc` on
-   4.1.4) are kept. The entrypoint is patched so it does not switch user with `gosu`.
+   image, not its OS, Java or Python. `R`, `data`, `examples`, `tests`, `bin/*.cmd`, `bin/sparkR`
+   and `rocksdbjni-*.jar` are removed. The bundled Hive jars are replaced by the ones from the pom;
+   `hive-storage-api` (and `hive-service-rpc` on 4.1.4) are kept. The entrypoint is patched so it
+   does not switch user with `gosu`.
 3. **hadoop**: `/opt/hadoop` (configuration and `lib/native`) is copied from the data-only image
    built by `build/build-hadoop-image.sh -r <registry>`. Default `<registry>/hadoop:3.3.4`,
    override with `-H <image>`.

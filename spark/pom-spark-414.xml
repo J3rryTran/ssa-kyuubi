@@ -37,6 +37,7 @@
         <graalvm.version>22.3.5</graalvm.version>
         <openlineage.version>1.55.0</openlineage.version>
         <kafka.clients.version>3.9.1</kafka.clients.version>
+        <celeborn.version>0.7.0</celeborn.version>
 
         <maven.plugin.dependency.version>3.6.1</maven.plugin.dependency.version>
         <maven.plugin.antrun.version>3.1.0</maven.plugin.antrun.version>
@@ -193,6 +194,12 @@
             <groupId>org.apache.kafka</groupId>
             <artifactId>kafka-clients</artifactId>
             <version>${kafka.clients.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.apache.celeborn</groupId>
+            <artifactId>celeborn-client-spark-4-shaded_2.13</artifactId>
+            <version>${celeborn.version}</version>
         </dependency>
     </dependencies>
 
