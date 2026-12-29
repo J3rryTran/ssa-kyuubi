@@ -105,7 +105,8 @@ abstract class TBinaryFrontendService(name: String)
         }
       _actualPort = tServerSocket.getServerSocket.getLocalPort
       val maxMessageSize = conf.get(FRONTEND_THRIFT_MAX_MESSAGE_SIZE)
-      val args = new TThreadPoolServer.Args(tServerSocket)
+      val args = new TThreadPoolServer.Args(
+        new FrontendTServerSocket(tServerSocket.getServerSocket))
         .processorFactory(tProcFactory)
         .transportFactory(transFactory)
         .protocolFactory(new TBinaryProtocol.Factory)

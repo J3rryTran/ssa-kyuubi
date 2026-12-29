@@ -21,7 +21,7 @@ import java.io.{BufferedReader, File, FilenameFilter, FileOutputStream, InputStr
 import java.lang.ProcessBuilder.Redirect
 import java.net.URI
 import java.nio.file.{Files, Path, Paths}
-import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.{CancellationException, ExecutionException, Future, RejectedExecutionException}
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
 
@@ -43,7 +43,7 @@ import org.apache.kyuubi.operation.{ArrayFetchIterator, OperationHandle, Operati
 import org.apache.kyuubi.operation.OperationState.OperationState
 import org.apache.kyuubi.operation.log.OperationLog
 import org.apache.kyuubi.session.Session
-import org.apache.kyuubi.util.TempFileCleanupUtils
+import org.apache.kyuubi.util.{ProcessUtils, TempFileCleanupUtils, ThreadUtils}
 import org.apache.kyuubi.util.reflect.DynFields
 
 class ExecutePython(
@@ -191,7 +191,12 @@ case class SessionPythonWorker(
     workerProcess: Process) {
 
   /** Whether this worker can still be used, or was killed and needs replacing. */
-  def isAlive: Boolean = workerProcess.isAlive
+  def isAlive: Boolean = !closed.get() && workerProcess.isAlive
+
+  private val closed = new AtomicBoolean(false)
+  private val requestLock = new Object
+  private var activeRequest: Option[Future[String]] = None
+  private val ioExecutor = ThreadUtils.newDaemonFixedThreadPool(1, "python-worker-io")
 
   private val stdin: PrintWriter = new PrintWriter(workerProcess.getOutputStream)
   private val stdout: BufferedReader =
@@ -212,16 +217,35 @@ case class SessionPythonWorker(
    * @return the python response
    */
   def runCode(code: String, internal: Boolean = false): Option[PythonResponse] = withLockRequired {
-    if (!workerProcess.isAlive) {
+    if (!isAlive) {
       throw KyuubiSQLException("python worker was killed (resource limit exceeded?); it will be" +
         " restarted for the next cell, but names bound before this point are gone.")
     }
     val input = JsonUtils.toJson(Map("code" -> code, "cmd" -> "run_code"))
-    // scalastyle:off println
-    stdin.println(input)
-    // scalastyle:on
-    stdin.flush()
-    val pythonResponse = Option(stdout.readLine()).map(JsonUtils.fromJson[PythonResponse](_))
+    val request = requestLock.synchronized {
+      if (closed.get()) throw KyuubiSQLException("Python worker is closing")
+      val submitted = ioExecutor.submit(new java.util.concurrent.Callable[String] {
+        override def call(): String = {
+          // scalastyle:off println
+          stdin.println(input)
+          // scalastyle:on
+          stdin.flush()
+          stdout.readLine()
+        }
+      })
+      activeRequest = Some(submitted)
+      submitted
+    }
+    val line =
+      try {
+        request.get()
+      } catch {
+        case _: CancellationException if closed.get() => null
+        case error: ExecutionException => throw error.getCause
+      } finally {
+        requestLock.synchronized { activeRequest = None }
+      }
+    val pythonResponse = Option(line).map(JsonUtils.fromJson[PythonResponse](_))
     // throw exception if internal python code fail
     if (internal && !pythonResponse.map(_.content.status).contains(PythonResponse.OK_STATUS)) {
       throw KyuubiSQLException(s"Internal python code $code failure: $pythonResponse")
@@ -229,17 +253,22 @@ case class SessionPythonWorker(
     pythonResponse
   }
 
-  def close(): Unit = {
-    val exitCmd = JsonUtils.toJson(Map("cmd" -> "exit_worker"))
-    // scalastyle:off println
-    stdin.println(exitCmd)
-    // scalastyle:on
-    stdin.flush()
-    stdin.close()
-    stdout.close()
+  def close(): Unit = if (closed.compareAndSet(false, true)) {
+    requestLock.synchronized { activeRequest.foreach(_.cancel(true)) }
+    ioExecutor.shutdownNow()
     errorReader.interrupt()
     pythonWorkerMonitor.interrupt()
-    workerProcess.destroy()
+    try {
+      ProcessUtils.terminateProcessTree(workerProcess, 1000L)
+    } finally {
+      // A detached child may retain a pipe even after the worker exits. Only daemon threads
+      // touch the blocking streams; cancellation above has already released runCode callers.
+      ThreadUtils.runInNewThread("python-worker-stream-cleanup") {
+        workerProcess.destroyForcibly()
+        try stdin.close()
+        finally stdout.close()
+      }
+    }
   }
 
   def interrupt(): Unit = {

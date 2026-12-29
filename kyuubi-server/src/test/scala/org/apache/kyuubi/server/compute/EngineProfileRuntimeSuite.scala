@@ -17,8 +17,11 @@
 
 package org.apache.kyuubi.server.compute
 
+import java.nio.charset.StandardCharsets
+
 import scala.collection.mutable.ArrayBuffer
 
+import org.apache.kyuubi.ha.client.DiscoveryClientProvider.withDiscoveryClient
 import org.apache.kyuubi.server.engineprofile._
 
 class EngineProfileRuntimeSuite extends ComputeTestBase {
@@ -133,6 +136,47 @@ class EngineProfileRuntimeSuite extends ComputeTestBase {
     reconciler.reconcile()
     assert(runtimeService.status(alice, profile.profileId).state ===
       EngineProfileRuntimeService.FAILED)
+  }
+
+  test("residual discovery after release retains STOPPING and the old allocation identity") {
+    val profile = createProfile("residual-discovery")
+    val launcher = new StubLauncher
+    val service = runtime(new StubController, launcher)
+    val started = service.start(alice, profile.profileId)
+    val allocation = manager.computeStore.getAllocation(started.allocationId.get).get
+    service.stop(alice, profile.profileId, allocation.id)
+    manager.computeAllocations.completeRelease(allocation.id)
+    withDiscoveryClient(conf) { discovery =>
+      val namespace = s"/${allocation.discoveryNamespace}/${allocation.effectiveUser}/" +
+        allocation.subdomain
+      val path = discovery.create(s"$namespace/version=1.10.3;refId=old-engine", "EPHEMERAL")
+      discovery.setData(path, "127.0.0.1:19999".getBytes(StandardCharsets.UTF_8))
+      val stopping = service.status(alice, profile.profileId)
+      assert(stopping.state === EngineProfileRuntimeService.STOPPING)
+      assert(stopping.allocationId.contains(allocation.id))
+      assert(stopping.engineCount === 0)
+      assert(launcher.starts.toSeq === Seq(allocation.id))
+      discovery.delete(path)
+      assert(service.status(alice, profile.profileId).state === EngineProfileRuntimeService.STOPPED)
+    }
+    val replacement = service.start(alice, profile.profileId)
+    assert(replacement.state === EngineProfileRuntimeService.STARTING)
+    assert(!replacement.allocationId.contains(allocation.id))
+  }
+
+  test("legacy discovery without managed allocation history remains visible") {
+    val profile = createProfile("legacy-discovery")
+    val snapshot = manager.engineProfiles.snapshotForUse(profile.profileId, alice)
+    withDiscoveryClient(conf) { discovery =>
+      val namespace = s"${conf.get(org.apache.kyuubi.ha.HighAvailabilityConf.HA_NAMESPACE)}_" +
+        s"${org.apache.kyuubi.KYUUBI_VERSION}_USER_SPARK_SQL/${alice.user}/${snapshot.subdomain}"
+      val path = discovery.createAndGetServiceNode(conf, namespace, "127.0.0.1:19999")
+      val observed = runtime(new StubController, new StubLauncher).status(alice, profile.profileId)
+      assert(observed.state === EngineProfileRuntimeService.RUNNING)
+      assert(observed.engineCount === 1)
+      assert(observed.allocationId.isEmpty)
+      discovery.delete(path)
+    }
   }
 
   test("manager validates and closes resources after partial initialization fails") {

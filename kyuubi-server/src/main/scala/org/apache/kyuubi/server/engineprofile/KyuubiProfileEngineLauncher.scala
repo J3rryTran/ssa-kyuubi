@@ -54,8 +54,11 @@ class KyuubiProfileEngineLauncher(
         allocation.effectiveUser,
         "",
         "127.0.0.1",
-        allocations.routingConfiguration(allocation) +
-          ("kyuubi.session.tag" -> s"profile-warmup-${allocation.profileId}"))
+        allocations.routingConfiguration(allocation) ++ Map(
+          "kyuubi.session.tag" -> s"profile-warmup-${allocation.profileId}",
+          // The bootstrap already runs in the background. Wait for its engine RPC session,
+          // otherwise closing this temporary session could cancel a still-running launch.
+          KyuubiConf.SESSION_ENGINE_LAUNCH_ASYNC.key -> "false"))
       try {
         allocations.recordEngineReference(allocation.id, handle.identifier.toString)
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
@@ -87,6 +90,7 @@ class KyuubiProfileEngineLauncher(
   }
 
   private def release(allocation: ComputeAllocation, error: Throwable): Unit = {
+    if (!allocations.isAttachable(allocation.id)) return
     warn(s"Engine bootstrap failed for allocation ${allocation.id}", error)
     try {
       val failure =

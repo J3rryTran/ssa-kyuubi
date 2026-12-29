@@ -78,6 +78,7 @@ trap cleanup EXIT
 # Copy Dockerfile and requirements to build context
 cp "$CONTEXT_DIR/Dockerfile.spark-py310" "$BUILD_CONTEXT/"
 cp "$CONTEXT_DIR/python-requirements.txt" "$BUILD_CONTEXT/"
+cp "$CONTEXT_DIR/build-libhdfs3.sh" "$BUILD_CONTEXT/"
 cp -R "$CONTEXT_DIR/gluten" "$BUILD_CONTEXT/gluten-tools"
 mkdir -p "$BUILD_CONTEXT/gluten-jars"
 

@@ -1625,6 +1625,15 @@ object KyuubiConf {
     .timeConf
     .createWithDefault(Duration.ofSeconds(15).toMillis)
 
+  val ENGINE_SESSION_CLOSE_TIMEOUT: ConfigEntry[Long] =
+    buildConf("kyuubi.session.engine.close.timeout")
+      .doc("Maximum time to acquire the engine client and close its session. After this timeout " +
+        "the client connection is aborted so engine cleanup cannot block application termination.")
+      .version("1.10.3")
+      .timeConf
+      .checkValue(_ > 0, "must be positive")
+      .createWithDefault(Duration.ofSeconds(10).toMillis)
+
   val ENGINE_ALIVE_MAX_FAILURES: ConfigEntry[Int] =
     buildConf("kyuubi.session.engine.alive.max.failures")
       .doc("The maximum number of failures allowed for the engine.")

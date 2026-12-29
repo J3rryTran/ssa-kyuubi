@@ -20,10 +20,10 @@ package org.apache.kyuubi.server.compute
 import scala.collection.mutable
 import scala.util.control.NonFatal
 
-import org.apache.kyuubi.{KyuubiException, Logging}
+import org.apache.kyuubi.{KyuubiException, Logging, Utils}
 import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.config.KyuubiReservedKeys
-import org.apache.kyuubi.engine.{ApplicationManagerInfo, ApplicationState}
+import org.apache.kyuubi.engine.{ApplicationManagerInfo, ApplicationState, KubernetesApplicationOperation}
 import org.apache.kyuubi.ha.client.DiscoveryClientProvider.withDiscoveryClient
 import org.apache.kyuubi.ha.client.DiscoveryPaths
 import org.apache.kyuubi.server.compute.ComputeConf._
@@ -75,14 +75,29 @@ class KyuubiComputeEngineController(
     // concurrent session may have won the engine-launch lock for the same allocation/subdomain.
     val reference = references.headOption.orElse(allocation.engineReferenceId)
     reference match {
-      case None => observeByAllocationLabel(allocation).getOrElse(
-          ComputeEngineObservation(ComputeEngineResourceState.ABSENT))
+      case None =>
+        val managerInfo = managerInfoFromSnapshot(allocation)
+        val resource = if (isKubernetes(managerInfo)) {
+          observeKubernetes(allocation, managerInfo, None)
+        } else None
+        resource.getOrElse(ComputeEngineObservation(
+          if (nodes.nonEmpty) ComputeEngineResourceState.UNKNOWN
+          else ComputeEngineResourceState.ABSENT))
       case Some(engineReferenceId) =>
         val node = nodes.find(_.engineRefId.contains(engineReferenceId))
         val managerInfo = node.flatMap(_.attributes.get(
           KyuubiReservedKeys.KYUUBI_ENGINE_APP_MGR_INFO_KEY))
           .map(ApplicationManagerInfo.deserialize)
           .getOrElse(managerInfoFromSnapshot(allocation))
+        if (isKubernetes(managerInfo)) {
+          // Query both immutable selectors directly. An empty informer cache is not proof of
+          // absence, and a discovery registration contradicts an otherwise empty observation.
+          return observeKubernetes(allocation, managerInfo, reference).getOrElse(
+            ComputeEngineObservation(
+              if (nodes.nonEmpty) ComputeEngineResourceState.UNKNOWN
+              else ComputeEngineResourceState.ABSENT,
+              reference))
+        }
         val applicationInfo = backendService().sessionManager
           .asInstanceOf[org.apache.kyuubi.session.KyuubiSessionManager]
           .applicationManager.getApplicationInfo(
@@ -92,10 +107,9 @@ class KyuubiComputeEngineController(
             Some(allocation.createdAt))
         applicationInfo match {
           case None =>
-            observeByAllocationLabel(allocation).getOrElse(
-              ComputeEngineObservation(
-                ComputeEngineResourceState.UNKNOWN,
-                Some(engineReferenceId)))
+            ComputeEngineObservation(
+              ComputeEngineResourceState.UNKNOWN,
+              Some(engineReferenceId))
           case Some(info) =>
             val state = info.state match {
               // NOT_FOUND is not proof that an asynchronous launch cannot still register. Keep
@@ -108,18 +122,11 @@ class KyuubiComputeEngineController(
               case ApplicationState.PENDING => ComputeEngineResourceState.STARTING
               case _ => ComputeEngineResourceState.UNKNOWN
             }
-            val tagged = ComputeEngineObservation(
+            ComputeEngineObservation(
               state,
               Some(engineReferenceId),
               Option(info.id).filter(_.nonEmpty),
               None)
-            if (Set(
-                ComputeEngineResourceState.ABSENT,
-                ComputeEngineResourceState.TERMINATED).contains(state)) {
-              observeByAllocationLabel(allocation).getOrElse(tagged)
-            } else {
-              tagged
-            }
         }
     }
   }
@@ -129,16 +136,48 @@ class KyuubiComputeEngineController(
       observation: ComputeEngineObservation): ComputeEngineObservation = {
     fenceLocalSessions(allocation)
     val reference = observation.engineReferenceId.orElse(allocation.engineReferenceId)
+    val node = discoveryNodes(allocation).find(node =>
+      reference.exists(node.engineRefId.contains))
+    val managerInfo = node.flatMap(_.attributes.get(
+      KyuubiReservedKeys.KYUUBI_ENGINE_APP_MGR_INFO_KEY))
+      .map(ApplicationManagerInfo.deserialize)
+      .getOrElse(managerInfoFromSnapshot(allocation))
+    if (isKubernetes(managerInfo)) {
+      // Delete by both identities even if one lookup missed the pod. A successful DELETE only
+      // starts termination; do not release until live reads confirm that all pods are gone.
+      val operation = requiredKubernetesOperation
+      reference.foreach(ref =>
+        operation.deleteApplicationByLabel(
+          managerInfo.kubernetesInfo,
+          KubernetesApplicationOperation.LABEL_KYUUBI_UNIQUE_KEY,
+          ref))
+      operation.deleteApplicationByLabel(
+        managerInfo.kubernetesInfo,
+        AllocationLabel,
+        allocation.id)
+      def pending(resource: ComputeEngineObservation): ComputeEngineObservation =
+        if (resource.state == ComputeEngineResourceState.TERMINATED) {
+          resource.copy(state = ComputeEngineResourceState.UNKNOWN)
+        } else resource
+      observeKubernetes(allocation, managerInfo, reference) match {
+        case Some(resource) => return pending(resource)
+        case None =>
+          reference.foreach(deleteDiscoveryNodes(allocation, _))
+          // Keep the published context/namespace after removing its discovery node. Recheck
+          // for a late pod, including terminal pods that still require physical deletion.
+          return observeKubernetes(allocation, managerInfo, reference).map(pending).getOrElse {
+            ComputeEngineObservation(
+              if (discoveryNodes(allocation).nonEmpty) ComputeEngineResourceState.UNKNOWN
+              else ComputeEngineResourceState.ABSENT,
+              reference)
+          }
+      }
+    }
     if (reference.isEmpty) {
       deleteByAllocationLabel(allocation)
       return observe(allocation)
     }
     val engineReferenceId = reference.get
-    val node = discoveryNodes(allocation).find(_.engineRefId.contains(engineReferenceId))
-    val managerInfo = node.flatMap(_.attributes.get(
-      KyuubiReservedKeys.KYUUBI_ENGINE_APP_MGR_INFO_KEY))
-      .map(ApplicationManagerInfo.deserialize)
-      .getOrElse(managerInfoFromSnapshot(allocation))
     val applicationManager = backendService().sessionManager
       .asInstanceOf[org.apache.kyuubi.session.KyuubiSessionManager].applicationManager
     val (killed, message) = applicationManager.killApplication(
@@ -172,17 +211,20 @@ class KyuubiComputeEngineController(
       setting("spark.kubernetes.namespace"))
   }
 
-  private def observeByAllocationLabel(
-      allocation: ComputeAllocation): Option[ComputeEngineObservation] = {
-    val managerInfo = managerInfoFromSnapshot(allocation)
-    if (!isKubernetes(managerInfo)) {
-      return None
-    }
-    kubernetesOperation.flatMap(
-      _.getApplicationByLabel(
+  private def observeKubernetes(
+      allocation: ComputeAllocation,
+      managerInfo: ApplicationManagerInfo,
+      reference: Option[String]): Option[ComputeEngineObservation] = {
+    val operation = requiredKubernetesOperation
+    val resources = reference.flatMap(ref =>
+      operation.getApplicationByLabel(
         managerInfo.kubernetesInfo,
-        AllocationLabel,
-        allocation.id)).map { resource =>
+        KubernetesApplicationOperation.LABEL_KYUUBI_UNIQUE_KEY,
+        ref)).toSeq ++ operation.getApplicationByLabel(
+      managerInfo.kubernetesInfo,
+      AllocationLabel,
+      allocation.id).toSeq
+    resources.map { resource =>
       val state = resource.state match {
         case value if ApplicationState.isTerminated(value) =>
           ComputeEngineResourceState.TERMINATED
@@ -192,10 +234,21 @@ class KyuubiComputeEngineController(
       }
       ComputeEngineObservation(
         state,
-        resource.engineReferenceId,
+        resource.engineReferenceId.orElse(reference),
         resource.applicationId,
         resource.resourceUid)
-    }
+    }.sortBy { observation =>
+      observation.state match {
+        case ComputeEngineResourceState.RUNNING => 0
+        case ComputeEngineResourceState.STARTING => 1
+        case ComputeEngineResourceState.UNKNOWN => 2
+        case _ => 3
+      }
+    }.headOption
+  }
+
+  private def requiredKubernetesOperation = kubernetesOperation.getOrElse {
+    throw new KyuubiException("Kubernetes application operation is unavailable")
   }
 
   private def deleteByAllocationLabel(allocation: ComputeAllocation): Unit = {
@@ -222,8 +275,14 @@ class KyuubiComputeEngineController(
     sessionManager.allSessions().filter(
       _.conf.get(ComputeAllocationService.InternalAllocationIdKey)
         .contains(allocation.id)).toSeq.foreach { session =>
-      try sessionManager.closeSession(session.handle)
-      catch {
+      try {
+        session match {
+          case interactive: org.apache.kyuubi.session.KyuubiSessionImpl =>
+            interactive.fenceForEngineStop()
+          case _ =>
+        }
+        sessionManager.closeSessionAsync(session.handle)
+      } catch {
         case NonFatal(error) =>
           warn(
             s"Failed to close compute session ${ComputeLogContext.session(
@@ -442,23 +501,36 @@ class ComputeLifecycleReconciler(
       return
     }
     val observed = engineController.observe(allocation)
+    def terminateObserved(): ComputeEngineObservation = {
+      try engineController.terminate(allocation, observed)
+      catch {
+        case NonFatal(error) =>
+          // A transient DELETE failure must not erase proof that the launch already existed.
+          Utils.tryLogNonFatalError(updateIdentity(allocation, claim, observed))
+          throw error
+      }
+    }
     val after = observed.state match {
       // Even a terminated driver can leave discovery metadata or labeled executors behind.
       // Termination is idempotent and performs that exact-allocation cleanup before verification.
       case ComputeEngineResourceState.TERMINATED =>
-        engineController.terminate(allocation, observed)
+        terminateObserved()
       case ComputeEngineResourceState.ABSENT
-          if clock() - allocation.releaseRequestedAt.getOrElse(allocation.updatedAt) >=
-            lateLaunchGrace => observed
+          if allocation.engineResourceUid.nonEmpty || allocation.engineApplicationId.nonEmpty ||
+            clock() - allocation.releaseRequestedAt.getOrElse(allocation.updatedAt) >=
+            lateLaunchGrace => terminateObserved()
       case ComputeEngineResourceState.ABSENT =>
+        // Only a launch never observed by the resource manager needs the late-launch fence.
+        // A registered engine whose pod was just deleted must not wait another full grace.
         updateIdentity(allocation, claim, observed)
         return
-      case _ => engineController.terminate(allocation, observed)
+      case _ => terminateObserved()
     }
+    val identity = withObservation(withObservation(allocation, observed), after)
     after.state match {
       case ComputeEngineResourceState.TERMINATED | ComputeEngineResourceState.ABSENT =>
         val now = math.max(clock(), allocation.updatedAt + 1)
-        val released = withObservation(allocation, after).copy(
+        val released = identity.copy(
           state = ComputeAllocationState.RELEASED,
           controllerId = None,
           claimExpiresAt = None,
@@ -480,6 +552,16 @@ class ComputeLifecycleReconciler(
           owned -= allocation.id
         }
       case _ =>
+        // DELETE can return before a pod disappears. Preserve the resource identity across
+        // that retry, including when the following observation is ABSENT.
+        updateIdentity(
+          allocation,
+          claim,
+          ComputeEngineObservation(
+            after.state,
+            identity.engineReferenceId,
+            identity.engineApplicationId,
+            identity.engineResourceUid))
         throw new KyuubiException(
           s"Engine resource for allocation ${allocation.id} has not terminated")
     }

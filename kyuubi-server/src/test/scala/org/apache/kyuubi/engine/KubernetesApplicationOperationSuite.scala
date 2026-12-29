@@ -17,13 +17,64 @@
 
 package org.apache.kyuubi.engine
 
-import io.fabric8.kubernetes.api.model.{ContainerState, ContainerStateWaiting}
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+
+import io.fabric8.kubernetes.api.model.{ContainerState, ContainerStateWaiting, Pod, PodList, StatusDetails}
+import io.fabric8.kubernetes.client.{KubernetesClient, KubernetesClientException}
+import io.fabric8.kubernetes.client.dsl.{FilterWatchListDeletable, MixedOperation, PodResource}
+import org.mockito.ArgumentMatchers.anyString
+import org.mockito.Mockito.{never, times, verify, when}
+import org.scalatestplus.mockito.MockitoSugar.mock
 
 import org.apache.kyuubi.{KyuubiException, KyuubiFunSuite}
 import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.engine.ApplicationState.{FAILED, PENDING}
 
 class KubernetesApplicationOperationSuite extends KyuubiFunSuite {
+
+  test("kill uses the immutable tag despite stale cache states and cached pod names") {
+    val operation = new KubernetesApplicationOperation
+    def field(name: String): java.lang.reflect.Field = {
+      val value = classOf[KubernetesApplicationOperation].getDeclaredFields.find(f =>
+        f.getName == name || f.getName.endsWith("$$" + name)).get
+      value.setAccessible(true)
+      value
+    }
+    field("kyuubiConf").set(operation, new KyuubiConf(false))
+    val info = KubernetesInfo(None, Some("test-namespace"))
+    val client = mock[KubernetesClient]
+    val pods = mock[MixedOperation[Pod, PodList, PodResource]]
+    val selector = mock[FilterWatchListDeletable[Pod, PodList, PodResource]]
+    when(client.pods()).thenReturn(pods)
+    when(pods.withLabel(KubernetesApplicationOperation.LABEL_KYUUBI_UNIQUE_KEY, "target-engine"))
+      .thenReturn(selector)
+    field("kubernetesClients").get(operation)
+      .asInstanceOf[ConcurrentHashMap[KubernetesInfo, KubernetesClient]].put(info, client)
+    val cache = field("appInfoStore").get(operation)
+      .asInstanceOf[ConcurrentHashMap[String, (KubernetesInfo, ApplicationInfo)]]
+    when(selector.delete()).thenReturn(Collections.singletonList(new StatusDetails))
+    val managerInfo = ApplicationManagerInfo(Some("k8s://https://127.0.0.1:6443"), info)
+    Seq(ApplicationState.UNKNOWN, ApplicationState.NOT_FOUND, ApplicationState.FAILED)
+      .foreach { state =>
+        cache.put(
+          "target-engine",
+          info -> ApplicationInfo(
+            "app",
+            "old-engine",
+            state,
+            podName = Some("reused-pod-name")))
+        assert(operation.killApplicationByTag(managerInfo, "target-engine")._1)
+      }
+    cache.clear()
+    assert(operation.killApplicationByTag(managerInfo, "target-engine")._1)
+    verify(selector, times(4)).delete()
+    verify(client.pods(), never()).withName(anyString())
+    when(selector.delete()).thenThrow(new KubernetesClientException("Forbidden test delete"))
+    val failed = operation.killApplicationByTag(managerInfo, "target-engine")
+    assert(!failed._1)
+    assert(failed._2.contains("Forbidden"))
+  }
 
   test("test check kubernetes info") {
     val kyuubiConf = KyuubiConf()

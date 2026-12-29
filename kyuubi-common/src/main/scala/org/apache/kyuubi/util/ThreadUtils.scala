@@ -26,11 +26,23 @@ import org.apache.kyuubi.{KyuubiException, Logging}
 
 object ThreadUtils extends Logging {
 
+  private val currentExecutor = new ThreadLocal[ExecutorService]()
+
+  private def executorThreadFactory(
+      name: String,
+      executor: => ExecutorService): ThreadFactory = new NamedThreadFactory(name, daemon = true) {
+    override def newThread(runnable: Runnable): Thread = super.newThread(() => {
+      currentExecutor.set(executor)
+      try runnable.run()
+      finally currentExecutor.remove()
+    })
+  }
+
   def newDaemonSingleThreadScheduledExecutor(
       threadName: String,
       executeExistingDelayedTasksAfterShutdown: Boolean = true): ScheduledExecutorService = {
-    val threadFactory = new NamedThreadFactory(threadName, daemon = true)
-    val executor = new ScheduledThreadPoolExecutor(1, threadFactory)
+    lazy val executor: ScheduledThreadPoolExecutor =
+      new ScheduledThreadPoolExecutor(1, executorThreadFactory(threadName, executor))
     executor.setRemoveOnCancelPolicy(true)
     executor
       .setExecuteExistingDelayedTasksAfterShutdownPolicy(executeExistingDelayedTasksAfterShutdown)
@@ -42,29 +54,31 @@ object ThreadUtils extends Logging {
       poolQueueSize: Int,
       keepAliveMs: Long,
       threadPoolName: String): ThreadPoolExecutor = {
-    val nameFactory = new NamedThreadFactory(threadPoolName, daemon = true)
     val queue = new LinkedBlockingQueue[Runnable](poolQueueSize)
     info(s"$threadPoolName: pool size: $poolSize, wait queue size: $poolQueueSize," +
       s" thread keepalive time: $keepAliveMs ms")
-    val executor = new ThreadPoolExecutor(
+    lazy val executor: ThreadPoolExecutor = new ThreadPoolExecutor(
       poolSize,
       poolSize,
       keepAliveMs,
       TimeUnit.MILLISECONDS,
       queue,
-      nameFactory)
+      executorThreadFactory(threadPoolName, executor))
     executor.allowCoreThreadTimeOut(true)
     executor
   }
 
   def newDaemonFixedThreadPool(nThreads: Int, prefix: String): ThreadPoolExecutor = {
-    val threadFactory = new NamedThreadFactory(prefix, daemon = true)
-    Executors.newFixedThreadPool(nThreads, threadFactory).asInstanceOf[ThreadPoolExecutor]
+    lazy val executor: ThreadPoolExecutor = Executors.newFixedThreadPool(
+      nThreads,
+      executorThreadFactory(prefix, executor)).asInstanceOf[ThreadPoolExecutor]
+    executor
   }
 
   def newDaemonCachedThreadPool(prefix: String): ThreadPoolExecutor = {
-    val threadFactory = new NamedThreadFactory(prefix, daemon = true)
-    Executors.newCachedThreadPool(threadFactory).asInstanceOf[ThreadPoolExecutor]
+    lazy val executor: ThreadPoolExecutor = Executors.newCachedThreadPool(
+      executorThreadFactory(prefix, executor)).asInstanceOf[ThreadPoolExecutor]
+    executor
   }
 
   def awaitResult[T](awaitable: Awaitable[T], atMost: Duration): T = {
@@ -85,13 +99,18 @@ object ThreadUtils extends Logging {
     val shutdownTimeout = gracePeriod.toMillis
     if (executor != null) {
       executor.shutdown()
-      try {
-        executor.awaitTermination(shutdownTimeout, TimeUnit.MILLISECONDS)
-      } catch {
-        case e: InterruptedException =>
-          warn(
-            s"Exceeded timeout($shutdownTimeout ms) to wait the exec-pool shutdown gracefully",
-            e)
+      // A worker cannot finish while it is awaiting termination of its own executor.
+      if (currentExecutor.get() ne executor) {
+        try {
+          if (!executor.awaitTermination(shutdownTimeout, TimeUnit.MILLISECONDS)) {
+            warn(s"Exceeded timeout($shutdownTimeout ms) waiting for executor shutdown")
+            executor.shutdownNow()
+          }
+        } catch {
+          case _: InterruptedException =>
+            executor.shutdownNow()
+            Thread.currentThread().interrupt()
+        }
       }
     }
   }

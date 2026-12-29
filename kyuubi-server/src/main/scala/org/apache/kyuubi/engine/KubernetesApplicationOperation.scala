@@ -290,34 +290,15 @@ class KubernetesApplicationOperation extends ApplicationOperation with Logging {
       throw new IllegalStateException("Methods initialize and isSupported must be called ahead")
     }
     val kubernetesInfo = appMgrInfo.kubernetesInfo
-    val kubernetesClient = getOrCreateKubernetesClient(kubernetesInfo)
     debug(s"[$kubernetesInfo] Deleting application[${toLabel(tag)}]'s info from Kubernetes cluster")
     try {
-      Option(appInfoStore.get(tag)) match {
-        case Some((_, info)) =>
-          debug(s"Application[${toLabel(tag)}] is in ${info.state} state")
-          info.state match {
-            case NOT_FOUND | FAILED | UNKNOWN =>
-              (
-                false,
-                s"[$kubernetesInfo] Target application[${toLabel(tag)}] is in ${info.state} state")
-            case _ =>
-              val deleted = info.podName match {
-                case Some(podName) => !kubernetesClient.pods.withName(podName).delete().isEmpty
-                case None =>
-                  !kubernetesClient.pods.withLabel(LABEL_KYUUBI_UNIQUE_KEY, tag).delete().isEmpty
-              }
-              (
-                deleted,
-                s"[$kubernetesInfo] Operation of deleted" +
-                  s" application[appId: ${info.id}, ${toLabel(tag)}] is completed")
-          }
-        case None =>
-          warn(s"No application info found, trying to delete pod with ${toLabel(tag)}")
-          (
-            !kubernetesClient.pods.withLabel(LABEL_KYUUBI_UNIQUE_KEY, tag).delete().isEmpty,
-            s"[$kubernetesInfo] Operation of deleted pod with ${toLabel(tag)} is completed")
-      }
+      // Informer state is a hint, not a deletion fence. Even FAILED/UNKNOWN containers can
+      // leave a live pod behind. Select the immutable tag rather than a cached, reusable name.
+      val deleted = !getOrCreateKubernetesClient(kubernetesInfo).pods()
+        .withLabel(LABEL_KYUUBI_UNIQUE_KEY, tag).delete().isEmpty
+      (
+        deleted,
+        s"[$kubernetesInfo] Deletion requested for application[${toLabel(tag)}]")
     } catch {
       case e: Exception =>
         (

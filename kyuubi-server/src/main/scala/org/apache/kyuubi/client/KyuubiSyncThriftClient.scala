@@ -18,12 +18,11 @@
 package org.apache.kyuubi.client
 
 import java.util.UUID
-import java.util.concurrent.{ExecutorService, ScheduledExecutorService, TimeUnit}
+import java.util.concurrent.{ExecutorService, Future, ScheduledExecutorService, TimeoutException, TimeUnit}
 import java.util.concurrent.locks.ReentrantLock
 
 import scala.collection.JavaConverters._
 import scala.concurrent.ExecutionException
-import scala.concurrent.duration.Duration
 
 import com.google.common.annotations.VisibleForTesting
 
@@ -38,7 +37,7 @@ import org.apache.kyuubi.session.SessionHandle
 import org.apache.kyuubi.shaded.hive.service.rpc.thrift._
 import org.apache.kyuubi.shaded.thrift.TConfiguration
 import org.apache.kyuubi.shaded.thrift.protocol.{TBinaryProtocol, TProtocol}
-import org.apache.kyuubi.shaded.thrift.transport.TSocket
+import org.apache.kyuubi.shaded.thrift.transport.{TSaslClientTransport, TSocket, TTransport}
 import org.apache.kyuubi.util.{ThreadUtils, ThriftUtils}
 import org.apache.kyuubi.util.ThreadUtils.scheduleTolerableRunnableWithFixedDelay
 
@@ -47,7 +46,8 @@ class KyuubiSyncThriftClient private (
     protocol: TProtocol,
     engineAliveProbeProtocol: Option[TProtocol],
     engineAliveProbeInterval: Long,
-    engineAliveTimeout: Long)
+    engineAliveTimeout: Long,
+    closeTimeoutMillis: Long)
   extends TCLIService.Client(protocol) with Logging {
 
   @volatile private var _remoteSessionHandle: TSessionHandle = _
@@ -55,7 +55,43 @@ class KyuubiSyncThriftClient private (
   @volatile private var _engineUrl: Option[String] = _
   @volatile private var _engineName: Option[String] = _
 
-  private[kyuubi] def engineConnectionClosed: Boolean = !protocol.getTransport.isOpen
+  @volatile private var aborted = false
+  private val lifecycleLock = new Object
+  private var activeRequest: Option[Future[_]] = None
+
+  private[kyuubi] def engineConnectionClosed: Boolean = aborted || !protocol.getTransport.isOpen
+
+  /** Fence new requests and release blocked callers without waiting for an engine RPC. */
+  private[kyuubi] def abort(): Unit = {
+    val shouldClose = lifecycleLock.synchronized {
+      if (aborted) false
+      else {
+        aborted = true
+        activeRequest.foreach(_.cancel(true))
+        true
+      }
+    }
+    if (shouldClose) {
+      val transports = Seq(protocol).union(engineAliveProbeProtocol.toSeq).map(_.getTransport)
+      def closeSocket(transport: TTransport): Unit = transport match {
+        case sasl: TSaslClientTransport => closeSocket(sasl.getUnderlyingTransport)
+        case socket: TSocket => Option(socket.getSocket).foreach(_.close())
+        case _ =>
+      }
+      transports.foreach(transport => Utils.tryLogNonFatalError(closeSocket(transport)))
+      if (asyncRequestExecutorInitialized) {
+        asyncRequestExecutor.shutdownNow().asScala.foreach {
+          case future: Future[_] => future.cancel(true)
+          case _ =>
+        }
+      }
+      asyncRequestInterrupted = true
+      Option(engineAliveThreadPool).foreach(_.shutdownNow())
+      ThreadUtils.runInNewThread("engine-client-transport-cleanup") {
+        transports.foreach(transport => Utils.tryLogNonFatalError(transport.close()))
+      }
+    }
+  }
 
   private val lock = new ReentrantLock()
 
@@ -83,31 +119,14 @@ class KyuubiSyncThriftClient private (
   @VisibleForTesting
   private[kyuubi] def getEngineAliveProbeProtocol: Option[TProtocol] = engineAliveProbeProtocol
 
-  private def shutdownAsyncRequestExecutor(): Unit = {
-    if (asyncRequestExecutorInitialized && !asyncRequestExecutor.isShutdown) {
-      ThreadUtils.shutdown(asyncRequestExecutor)
-    }
-    asyncRequestInterrupted = true
-  }
-
   private def startEngineAliveProbe(): Unit = {
     engineAliveThreadPool = ThreadUtils.newDaemonSingleThreadScheduledExecutor(
       "engine-alive-probe-" + _aliveProbeSessionHandle)
 
     def closeClient(): Unit = {
       warn(s"Removing Clients for ${_remoteSessionHandle}")
-      Seq(protocol).union(engineAliveProbeProtocol.toSeq).foreach { tProtocol =>
-        Utils.tryLogNonFatalError {
-          if (tProtocol.getTransport.isOpen) {
-            tProtocol.getTransport.close()
-          }
-        }
-      }
       clientClosedByAliveProbe = true
-      shutdownAsyncRequestExecutor()
-      Option(engineAliveThreadPool).foreach { pool =>
-        ThreadUtils.shutdown(pool, Duration(engineAliveProbeInterval, TimeUnit.MILLISECONDS))
-      }
+      abort()
     }
 
     val task = new Runnable {
@@ -159,24 +178,32 @@ class KyuubiSyncThriftClient private (
     block
   }
 
-  private def withLockAcquiredAsyncRequest[T](block: => T): T = withLockAcquired {
-    if (asyncRequestExecutor.isShutdown) {
-      throw KyuubiSQLException.connectionDoesNotExist()
-    }
+  private def withLockAcquiredAsyncRequest[T](block: => T, timeoutMillis: Long = 0L): T =
+    withLockAcquired {
+      if (asyncRequestExecutor.isShutdown) {
+        throw KyuubiSQLException.connectionDoesNotExist()
+      }
 
-    val task = asyncRequestExecutor.submit(() => {
-      val resp = block
-      _remoteEngineBroken = false
-      resp
-    })
+      val task = lifecycleLock.synchronized {
+        if (aborted) throw KyuubiSQLException.connectionDoesNotExist()
+        val submitted = asyncRequestExecutor.submit(() => {
+          val resp = block
+          _remoteEngineBroken = false
+          resp
+        })
+        activeRequest = Some(submitted)
+        submitted
+      }
 
-    try {
-      task.get()
-    } catch {
-      case e: ExecutionException => throw e.getCause
-      case e: Throwable => throw e
+      try {
+        if (timeoutMillis > 0) task.get(timeoutMillis, TimeUnit.MILLISECONDS) else task.get()
+      } catch {
+        case e: ExecutionException => throw e.getCause
+        case e: Throwable => throw e
+      } finally {
+        lifecycleLock.synchronized { activeRequest = None }
+      }
     }
-  }
 
   def engineId: Option[String] = _engineId
   def engineName: Option[String] = _engineName
@@ -214,6 +241,7 @@ class KyuubiSyncThriftClient private (
           KyuubiConf.SESSION_NAME.key -> sessionName,
           KYUUBI_SESSION_HANDLE_KEY -> UUID.randomUUID().toString,
           KyuubiConf.ENGINE_SESSION_INITIALIZE_SQL.key -> "",
+          KyuubiConf.SESSION_CLOSE_ON_DISCONNECT.key -> "true",
           KYUUBI_SESSION_ALIVE_PROBE -> "true")).asJava)
         val resp = aliveProbeClient.OpenSession(req)
         ThriftUtils.verifyTStatus(resp.getStatus)
@@ -226,33 +254,26 @@ class KyuubiSyncThriftClient private (
   }
 
   def closeSession(): Unit = {
-    if (clientClosedByAliveProbe) return
+    var acquired = false
+    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(closeTimeoutMillis)
     try {
-      if (_remoteSessionHandle != null) {
+      if (!clientClosedByAliveProbe && !aborted && _remoteSessionHandle != null) {
+        acquired = lock.tryLock(closeTimeoutMillis, TimeUnit.MILLISECONDS)
+        if (!acquired) throw new TimeoutException("Timed out acquiring the engine client for close")
         val req = new TCloseSessionReq(_remoteSessionHandle)
-        val resp = withLockAcquiredAsyncRequest(CloseSession(req))
+        val remaining = math.max(1L, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()))
+        val resp = withLockAcquiredAsyncRequest(CloseSession(req), remaining)
         ThriftUtils.verifyTStatus(resp.getStatus)
       }
     } catch {
+      case e: InterruptedException =>
+        Thread.currentThread().interrupt()
+        throw KyuubiSQLException("Interrupted while closing the engine session", e)
       case e: Exception =>
         throw KyuubiSQLException("Error while cleaning up the engine resources", e)
     } finally {
-      Option(engineAliveThreadPool).foreach { pool =>
-        ThreadUtils.shutdown(pool, Duration(engineAliveProbeInterval, TimeUnit.MILLISECONDS))
-      }
-      if (_aliveProbeSessionHandle != null) {
-        engineAliveProbeClient.foreach { client =>
-          Utils.tryLogNonFatalError {
-            val req = new TCloseSessionReq(_aliveProbeSessionHandle)
-            val resp = client.CloseSession(req)
-            ThriftUtils.verifyTStatus(resp.getStatus)
-          }
-        }
-      }
-      Seq(protocol).union(engineAliveProbeProtocol.toSeq).foreach { tProtocol =>
-        if (tProtocol.getTransport.isOpen) tProtocol.getTransport.close()
-      }
-      shutdownAsyncRequestExecutor()
+      abort()
+      if (acquired) lock.unlock()
     }
   }
 
@@ -473,9 +494,17 @@ private[kyuubi] object KyuubiSyncThriftClient extends Logging {
       connectionTimeout: Int,
       maxMessageSize: Int): TProtocol = {
     val tConf = TConfiguration.custom().setMaxMessageSize(maxMessageSize).build()
-    val tSocket = new TSocket(tConf, host, port, socketTimeout, connectionTimeout)
+    val tSocket = new TSocket(tConf, host, port, connectionTimeout, connectionTimeout)
     val tTransport = PlainSASLHelper.getPlainTransport(user, passwd, tSocket)
-    tTransport.open()
+    try {
+      // The login deadline also covers SASL negotiation, before the client can be aborted.
+      tTransport.open()
+      tSocket.setSocketTimeout(socketTimeout)
+    } catch {
+      case error: Throwable =>
+        tSocket.close()
+        throw error
+    }
     new TBinaryProtocol(tTransport)
   }
 
@@ -512,6 +541,7 @@ private[kyuubi] object KyuubiSyncThriftClient extends Logging {
       tProtocol,
       aliveProbeProtocol,
       aliveProbeInterval,
-      aliveTimeout)
+      aliveTimeout,
+      conf.get(KyuubiConf.ENGINE_SESSION_CLOSE_TIMEOUT))
   }
 }

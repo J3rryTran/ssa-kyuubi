@@ -21,6 +21,7 @@ import java.util.concurrent.{Semaphore, TimeUnit}
 
 import scala.collection.JavaConverters._
 import scala.util.Random
+import scala.util.control.NonFatal
 
 import com.codahale.metrics.MetricRegistry
 import com.google.common.annotations.VisibleForTesting
@@ -43,6 +44,7 @@ import org.apache.kyuubi.metrics.MetricsConstants.{ENGINE_FAIL, ENGINE_TIMEOUT, 
 import org.apache.kyuubi.metrics.MetricsSystem
 import org.apache.kyuubi.operation.log.OperationLog
 import org.apache.kyuubi.plugin.GroupProvider
+import org.apache.kyuubi.util.ThreadUtils
 
 /**
  * The description and functionality of an engine at server side
@@ -60,6 +62,15 @@ private[kyuubi] class EngineRef(
     engineManager: KyuubiApplicationManager,
     startupProcessSemaphore: Option[Semaphore] = None)
   extends Logging {
+  @volatile private var launchCancelled = false
+
+  def cancelPendingLaunch(): Unit = { launchCancelled = true }
+
+  private def ensureLaunchAllowed(): Unit = {
+    if (launchCancelled || Thread.currentThread().isInterrupted) {
+      throw new InterruptedException("Engine launch was cancelled")
+    }
+  }
   // The corresponding ServerSpace where the engine belongs to
   private val serverSpace: String = conf.get(HA_NAMESPACE)
 
@@ -180,6 +191,7 @@ private[kyuubi] class EngineRef(
   private def create(
       discoveryClient: DiscoveryClient,
       extraEngineLog: Option[OperationLog]): (String, Int) = tryWithLock(discoveryClient) {
+    ensureLaunchAllowed()
     // Get the engine address ahead if another process has succeeded
     var engineRef = discoveryClient.getServerHost(engineSpace)
     if (engineRef.nonEmpty) return engineRef.get
@@ -221,6 +233,15 @@ private[kyuubi] class EngineRef(
 
     MetricsSystem.tracing(_.incCount(ENGINE_TOTAL))
     var acquiredPermit = false
+    var submitted = false
+    def cleanupCancelledLaunch(): Unit = Option(engineManager).foreach { manager =>
+      val managerInfo = builder.appMgrInfo()
+      ThreadUtils.runInNewThread("cancelled-engine-launch-cleanup") {
+        Utils.tryLogNonFatalError {
+          manager.killApplication(managerInfo, engineRefId, Some(appUser))
+        }
+      }
+    }
     try {
       if (!startupProcessSemaphore.forall(_.tryAcquire(timeout, TimeUnit.MILLISECONDS))) {
         MetricsSystem.tracing(_.incCount(MetricRegistry.name(ENGINE_TIMEOUT, appUser)))
@@ -232,10 +253,13 @@ private[kyuubi] class EngineRef(
       val redactedCmd = builder.toString
       info(s"Launching engine:\n$redactedCmd")
       builder.validateConf()
+      ensureLaunchAllowed()
+      submitted = true
       val process = builder.start
       var exitValue: Option[Int] = None
       var lastApplicationInfo: Option[ApplicationInfo] = None
       while (engineRef.isEmpty) {
+        ensureLaunchAllowed()
         if (exitValue.isEmpty && process.waitFor(1, TimeUnit.SECONDS)) {
           exitValue = Some(process.exitValue())
           if (exitValue.contains(0)) {
@@ -297,10 +321,19 @@ private[kyuubi] class EngineRef(
         }
       }
       engineRef.get
+    } catch {
+      case interrupted: InterruptedException =>
+        launchCancelled = true
+        if (submitted) cleanupCancelledLaunch()
+        throw interrupted
+      case NonFatal(error) if launchCancelled =>
+        if (submitted) cleanupCancelledLaunch()
+        throw error
     } finally {
       if (acquiredPermit) startupProcessSemaphore.foreach(_.release())
       val waitCompletion = conf.get(KyuubiConf.SESSION_ENGINE_STARTUP_WAIT_COMPLETION)
-      val destroyProcess = !waitCompletion && builder.isClusterMode()
+      val destroyProcess = (launchCancelled && engineRef.isEmpty) ||
+        (!waitCompletion && builder.isClusterMode())
       if (destroyProcess) {
         info("Destroy the builder process because waitCompletion is false" +
           " and the engine is running in cluster mode.")
@@ -321,6 +354,7 @@ private[kyuubi] class EngineRef(
   def getOrCreate(
       discoveryClient: DiscoveryClient,
       extraEngineLog: Option[OperationLog] = None): (String, Int) = {
+    ensureLaunchAllowed()
     discoveryClient.getServerHost(engineSpace)
       .getOrElse {
         create(discoveryClient, extraEngineLog)

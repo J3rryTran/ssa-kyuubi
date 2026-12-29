@@ -70,7 +70,19 @@ class EngineProfileRuntimeService(
         case None =>
           // Guard legacy/untracked engines too, but never infer absence from a discovery error.
           val count = discoveryCount(snapshot)
-          val failed = allocations.latestInteractive(principal, profileId)
+          val latest = allocations.latestInteractive(principal, profileId)
+          val released = latest.filter(_.state == ComputeAllocationState.RELEASED)
+          // An engine registered under a managed Profile after release is residual cleanup,
+          // not evidence of a new Start. Preserve its allocation identity until it disappears.
+          if (count > 0 && released.nonEmpty) {
+            return EngineProfileEngineStatusView(
+              profileId,
+              STOPPING,
+              0,
+              Some("Engine cleanup is not yet confirmed"),
+              released.map(_.id))
+          }
+          val failed = latest
             .filter(a => a.state == ComputeAllocationState.RELEASED && a.launchError.nonEmpty)
           EngineProfileEngineStatusView(
             profileId,

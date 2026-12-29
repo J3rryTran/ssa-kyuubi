@@ -142,11 +142,93 @@ class ComputeLifecycleReconcilerSuite extends ComputeTestBase {
       _.state == ComputeAllocationState.RELEASING))
     assert(engine.terminateCalls === 0)
 
+    now += 20L
+    controller.reconcile()
+    assert(manager.computeStore.getAllocation(created.id).exists(
+      _.state == ComputeAllocationState.RELEASING))
+    assert(engine.terminateCalls === 0)
+
     now = releasing.releaseRequestedAt.get + 2000L
     controller.reconcile()
     assert(manager.computeStore.getAllocation(created.id).exists(
       _.state == ComputeAllocationState.RELEASED))
-    assert(engine.terminateCalls === 0)
+    assert(engine.terminateCalls === 1)
+  }
+
+  Seq("application ID", "resource UID").foreach { identity =>
+    test(s"a previously observed $identity does not wait for late launch after Stop") {
+      val created = allocation("lifecycle-observed-stop")
+      val observed = created.copy(
+        state = ComputeAllocationState.ACTIVE,
+        engineApplicationId = if (identity == "application ID") Some("observed-app") else None,
+        engineResourceUid = if (identity == "resource UID") Some("observed-pod-uid") else None,
+        updatedAt = created.updatedAt + 1,
+        version = created.version + 1)
+      assert(manager.computeStore.updateAllocation(
+        observed,
+        created.version,
+        Set(created.state)))
+      val releasing = manager.computeAllocations.requestRelease(created.id, "owner stopped engine")
+      val engine = new RecordingEngineController
+      engine.state = ComputeEngineResourceState.ABSENT
+      val controller = reconciler("replica-a", engine, () => releasing.releaseRequestedAt.get + 50L)
+
+      controller.reconcile()
+
+      assert(manager.computeStore.getAllocation(created.id).exists(
+        _.state == ComputeAllocationState.RELEASED))
+      assert(engine.terminateCalls === 1)
+    }
+  }
+
+  Seq(false, true).foreach { throwOnTerminate =>
+    test(s"cleanup keeps its first observed identity after termination throws=$throwOnTerminate") {
+      conf.set(COMPUTE_LIFECYCLE_LATE_LAUNCH_GRACE, 120000L)
+      conf.set(COMPUTE_LIFECYCLE_CLEANUP_RETRY_INITIAL_BACKOFF, 1L)
+      conf.set(COMPUTE_LIFECYCLE_CLEANUP_RETRY_MAX_BACKOFF, 10L)
+      val created = allocation("cleanup-observation-retry")
+      val releasing = manager.computeAllocations.requestRelease(created.id, "stop while starting")
+      var now = releasing.releaseRequestedAt.get + 10L
+      var resourceExists = true
+      val engine = new ComputeEngineController {
+        override def observe(allocation: ComputeAllocation): ComputeEngineObservation = {
+          if (resourceExists) {
+            ComputeEngineObservation(
+              ComputeEngineResourceState.RUNNING,
+              Some("live-engine"),
+              Some("live-app"),
+              Some("live-pod-uid"))
+          } else ComputeEngineObservation(ComputeEngineResourceState.ABSENT, Some("live-engine"))
+        }
+
+        override def terminate(
+            allocation: ComputeAllocation,
+            observation: ComputeEngineObservation): ComputeEngineObservation = {
+          if (resourceExists && throwOnTerminate) {
+            throw new KyuubiException("transient delete error")
+          }
+          observe(allocation)
+        }
+      }
+      val controller = new ComputeLifecycleReconciler(
+        conf,
+        manager.computeStore,
+        engine,
+        "observation-retry",
+        () => now)
+      controller.reconcile()
+      val pending = manager.computeStore.getAllocation(created.id).get
+      assert(pending.state === ComputeAllocationState.RELEASING)
+      assert(pending.engineResourceUid.contains("live-pod-uid"))
+      assert(pending.engineApplicationId.contains("live-app"))
+
+      resourceExists = false
+      now += 100L
+      controller.reconcile()
+
+      assert(manager.computeStore.getAllocation(created.id).exists(
+        _.state == ComputeAllocationState.RELEASED))
+    }
   }
 
   test("an expired job heartbeat creates durable cleanup intent") {
@@ -194,7 +276,8 @@ private class RecordingEngineController extends ComputeEngineController {
     ComputeEngineObservation(
       state,
       allocation.engineReferenceId,
-      Some(s"application-${allocation.id}"))
+      if (state == ComputeEngineResourceState.ABSENT) None
+      else Some(s"application-${allocation.id}"))
 
   override def terminate(
       allocation: ComputeAllocation,

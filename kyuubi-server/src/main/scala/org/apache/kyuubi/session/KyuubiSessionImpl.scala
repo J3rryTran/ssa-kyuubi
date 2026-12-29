@@ -18,6 +18,7 @@
 package org.apache.kyuubi.session
 
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
 
 import scala.collection.JavaConverters._
 
@@ -31,7 +32,7 @@ import org.apache.kyuubi.engine.{EngineRef, KyuubiApplicationManager}
 import org.apache.kyuubi.events.{EventBus, KyuubiSessionEvent}
 import org.apache.kyuubi.ha.client.DiscoveryClientProvider._
 import org.apache.kyuubi.ha.client.ServiceNodeInfo
-import org.apache.kyuubi.operation.{Operation, OperationHandle}
+import org.apache.kyuubi.operation.{LaunchEngine, Operation, OperationHandle}
 import org.apache.kyuubi.operation.log.OperationLog
 import org.apache.kyuubi.service.authentication.InternalSecurityAccessor
 import org.apache.kyuubi.session.SessionType.SessionType
@@ -55,6 +56,12 @@ class KyuubiSessionImpl(
 
   override val sessionType: SessionType = SessionType.INTERACTIVE
 
+  private val closing = new AtomicBoolean(false)
+  private val launchCancelled = new AtomicBoolean(false)
+  private val engineClientLock = new Object
+  @volatile private var pendingEngineClient: KyuubiSyncThriftClient = _
+  @volatile private var createdEngine: EngineRef = _
+
   private[kyuubi] val optimizedConf: Map[String, String] = {
     val confOverlay = sessionManager.sessionConfAdvisor.map(_.getConfOverlay(
       user,
@@ -75,16 +82,46 @@ class KyuubiSessionImpl(
 
   private lazy val engineCredentials = renewEngineCredentials()
 
-  lazy val engine: EngineRef = new EngineRef(
-    sessionConf,
-    user,
-    doAsEnabled,
-    sessionManager.groupProvider,
-    handle.identifier.toString,
-    sessionManager.applicationManager,
-    sessionManager.engineStartupProcessSemaphore)
+  lazy val engine: EngineRef = {
+    val reference = new EngineRef(
+      sessionConf,
+      user,
+      doAsEnabled,
+      sessionManager.groupProvider,
+      handle.identifier.toString,
+      sessionManager.applicationManager,
+      sessionManager.engineStartupProcessSemaphore)
+    createdEngine = reference
+    if (closing.get() || launchCancelled.get()) reference.cancelPendingLaunch()
+    reference
+  }
+
+  private[kyuubi] def cancelPendingEngineLaunch(): Unit = {
+    launchCancelled.set(true)
+    Option(createdEngine).foreach(_.cancelPendingLaunch())
+    Option(pendingEngineClient).filter(_ ne _client).foreach(_.abort())
+  }
+
+  /** This fence performs no remote RPC and must not wait for physical session cleanup. */
+  private[kyuubi] def fenceForEngineStop(): Unit = {
+    engineClientLock.synchronized { closing.set(true) }
+    cancelPendingEngineLaunch()
+    cancelLaunchOperation()
+    Option(_client).foreach(_.abort())
+  }
+
+  private def ensureLaunchAllowed(): Unit = {
+    if (closing.get() || launchCancelled.get() || Thread.currentThread().isInterrupted) {
+      throw new InterruptedException("Engine session startup was cancelled")
+    }
+  }
   private[kyuubi] val launchEngineOp = sessionManager.operationManager
     .newLaunchEngineOperation(this, sessionConf.get(SESSION_ENGINE_LAUNCH_ASYNC))
+
+  private def cancelLaunchOperation(): Unit = launchEngineOp match {
+    case launch: LaunchEngine => launch.cancelLaunch()
+    case operation => Option(operation.getBackgroundHandle).foreach(_.cancel(true))
+  }
 
   private lazy val sessionUserSignBase64: String =
     SignUtils.signWithPrivateKey(user, sessionManager.signingPrivateKey)
@@ -157,7 +194,9 @@ class KyuubiSessionImpl(
         var attempt = 0
         var shouldRetry = true
         while (attempt <= maxAttempts && shouldRetry) {
+          ensureLaunchAllowed()
           val (host, port) = engine.getOrCreate(discoveryClient, extraEngineLog)
+          ensureLaunchAllowed()
 
           def deregisterEngine(): Unit =
             try {
@@ -177,9 +216,15 @@ class KyuubiSessionImpl(
               }
             engineClient =
               KyuubiSyncThriftClient.createClient(user, passwd, host, port, sessionConf)
-            _engineSessionHandle =
+            pendingEngineClient = engineClient
+            ensureLaunchAllowed()
+            val remoteSession =
               engineClient.openSession(protocol, user, passwd, openEngineSessionConf)
-            _client = engineClient
+            engineClientLock.synchronized {
+              ensureLaunchAllowed()
+              _engineSessionHandle = remoteSession
+              _client = engineClient
+            }
             logSessionInfo(s"Connected to engine [$host:$port]/[${client.engineId.getOrElse("")}]" +
               s" with ${_engineSessionHandle}]")
             shouldRetry = false
@@ -209,10 +254,12 @@ class KyuubiSessionImpl(
               }
               throw e
           } finally {
+            pendingEngineClient = null
             attempt += 1
             if (shouldRetry && engineClient != null) {
               try {
-                engineClient.closeSession()
+                if (closing.get() || launchCancelled.get()) engineClient.abort()
+                else engineClient.closeSession()
               } catch {
                 case e: Throwable =>
                   warn(
@@ -281,15 +328,21 @@ class KyuubiSessionImpl(
   }
 
   override def close(): Unit = {
-    super.close()
-    sessionManager.credentialsManager.removeSessionCredentialsEpoch(handle.identifier.toString)
+    engineClientLock.synchronized { closing.set(true) }
+    cancelPendingEngineLaunch()
+    cancelLaunchOperation()
     try {
       if (_client != null) _client.closeSession()
     } finally {
-      openSessionError.foreach { _ => if (engine != null) engine.close() }
-      sessionEvent.endTime = System.currentTimeMillis()
-      EventBus.post(sessionEvent)
-      traceMetricsOnClose()
+      try {
+        super.close()
+      } finally {
+        sessionManager.credentialsManager.removeSessionCredentialsEpoch(handle.identifier.toString)
+        openSessionError.foreach { _ => if (createdEngine != null) createdEngine.close() }
+        sessionEvent.endTime = System.currentTimeMillis()
+        EventBus.post(sessionEvent)
+        traceMetricsOnClose()
+      }
     }
   }
 

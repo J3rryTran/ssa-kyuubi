@@ -17,12 +17,33 @@
 
 package org.apache.kyuubi.operation
 
+import java.util.concurrent.atomic.AtomicBoolean
+
 import org.apache.kyuubi.engine.{ApplicationInfo, ApplicationState}
 import org.apache.kyuubi.operation.log.OperationLog
 import org.apache.kyuubi.session.KyuubiSessionImpl
 
 class LaunchEngine(session: KyuubiSessionImpl, override val shouldRunAsync: Boolean)
   extends KyuubiApplicationOperation(session) {
+
+  private val launchCancelled = new AtomicBoolean(false)
+
+  private[kyuubi] def cancelLaunch(): Unit = {
+    launchCancelled.set(true)
+    val background: Option[java.util.concurrent.Future[_]] = Option(getBackgroundHandle)
+    if (background.forall(!_.isDone)) session.cancelPendingEngineLaunch()
+    background.foreach(_.cancel(true))
+  }
+
+  override def close(): Unit = {
+    cancelLaunch()
+    super.close()
+  }
+
+  override def cancel(): Unit = {
+    cancelLaunch()
+    super.cancel()
+  }
 
   private lazy val _operationLog: OperationLog =
     if (shouldRunAsync) {
@@ -55,15 +76,23 @@ class LaunchEngine(session: KyuubiSessionImpl, override val shouldRunAsync: Bool
 
   override protected def runInternal(): Unit = {
     val asyncOperation: Runnable = () => {
-      setState(OperationState.RUNNING)
-      try {
-        session.openEngineSession(getOperationLog)
-        setState(OperationState.FINISHED)
-      } catch onError()
+      if (!launchCancelled.get()) {
+        try {
+          setState(OperationState.RUNNING)
+          session.openEngineSession(getOperationLog)
+          if (!launchCancelled.get()) setState(OperationState.FINISHED)
+        } catch {
+          case _: InterruptedException if launchCancelled.get() =>
+            Thread.currentThread().interrupt()
+          case error: Throwable =>
+            if (!launchCancelled.get()) onError()(error)
+        }
+      }
     }
     try {
       val opHandle = session.sessionManager.submitBackgroundOperation(asyncOperation)
       setBackgroundHandle(opHandle)
+      if (launchCancelled.get()) opHandle.cancel(true)
     } catch onError("submitting open engine operation in background, request rejected")
 
     if (!shouldRunAsync) getBackgroundHandle.get()

@@ -192,7 +192,7 @@ private[v1] class SessionsResource extends ApiRequestContext with Logging {
         overlay,
         request.isRunAsync,
         request.getQueryTimeout)
-    } catch {
+      } catch {
       case NonFatal(e) =>
         val errorMsg = "Error executing statement"
         throw new NotFoundException(logAndRefineErrorMsg(errorMsg, e))

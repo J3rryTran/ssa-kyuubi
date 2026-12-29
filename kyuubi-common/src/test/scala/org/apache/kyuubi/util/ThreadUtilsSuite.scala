@@ -17,11 +17,57 @@
 
 package org.apache.kyuubi.util
 
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.{CountDownLatch, TimeUnit}
+
+import scala.concurrent.duration._
 
 import org.apache.kyuubi.KyuubiFunSuite
 
 class ThreadUtilsSuite extends KyuubiFunSuite {
+
+  test("workers shut down their own executor without awaiting themselves") {
+    val executors = Seq(
+      ThreadUtils.newDaemonSingleThreadScheduledExecutor("self-stop-scheduled"),
+      ThreadUtils.newDaemonFixedThreadPool(1, "self-stop-fixed"),
+      ThreadUtils.newDaemonCachedThreadPool("self-stop-cached"),
+      ThreadUtils.newDaemonQueuedThreadPool(1, 1, 1000, "self-stop-queued"))
+    try {
+      executors.foreach { executor =>
+        val result = executor.submit(new java.util.concurrent.Callable[Long] {
+          override def call(): Long = {
+            val started = System.nanoTime()
+            ThreadUtils.shutdown(executor, 3.seconds)
+            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+          }
+        })
+        assert(result.get(1, TimeUnit.SECONDS) < 500)
+        assert(executor.awaitTermination(1, TimeUnit.SECONDS))
+      }
+    } finally {
+      executors.foreach(_.shutdownNow())
+    }
+  }
+
+  test("shutdown interrupts tasks that exceed the grace period") {
+    val executor = ThreadUtils.newDaemonFixedThreadPool(1, "bounded-shutdown")
+    val entered = new CountDownLatch(1)
+    val interrupted = new CountDownLatch(1)
+    val release = new CountDownLatch(1)
+    executor.execute(() => {
+      entered.countDown()
+      try release.await()
+      catch { case _: InterruptedException => interrupted.countDown() }
+    })
+    try {
+      assert(entered.await(1, TimeUnit.SECONDS))
+      ThreadUtils.shutdown(executor, 50.milliseconds)
+      assert(interrupted.await(1, TimeUnit.SECONDS))
+      assert(executor.awaitTermination(1, TimeUnit.SECONDS))
+    } finally {
+      release.countDown()
+      executor.shutdownNow()
+    }
+  }
 
   test("New daemon single thread scheduled executor for shutdown") {
     val service = ThreadUtils.newDaemonSingleThreadScheduledExecutor("ThreadUtilsTest")

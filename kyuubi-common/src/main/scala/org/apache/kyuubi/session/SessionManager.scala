@@ -73,6 +73,11 @@ abstract class SessionManager(name: String) extends CompositeService(name) {
 
   private val timeoutChecker =
     ThreadUtils.newDaemonSingleThreadScheduledExecutor(s"$name-timeout-checker")
+  private val engineTimeoutChecker =
+    ThreadUtils.newDaemonSingleThreadScheduledExecutor(s"$name-engine-timeout-checker")
+  private val sessionCleanupExecutor =
+    ThreadUtils.newDaemonFixedThreadPool(2, s"$name-session-cleanup")
+  private val pendingSessionCloses = ConcurrentHashMap.newKeySet[SessionHandle]()
 
   protected def isServer: Boolean
 
@@ -134,6 +139,28 @@ abstract class SessionManager(name: String) extends CompositeService(name) {
       session.close()
     } finally {
       deleteOperationLogSessionDir(sessionHandle)
+    }
+  }
+
+  /** Queue physical cleanup after the caller has fenced access to the session. */
+  def closeSessionAsync(sessionHandle: SessionHandle): Unit = {
+    if (pendingSessionCloses.add(sessionHandle)) {
+      try {
+        sessionCleanupExecutor.execute(() => {
+          try {
+            if (getSessionOption(sessionHandle).nonEmpty) closeSession(sessionHandle)
+          } catch {
+            case NonFatal(error) =>
+              warn(s"Error closing session $sessionHandle asynchronously", error)
+          } finally {
+            pendingSessionCloses.remove(sessionHandle)
+          }
+        })
+      } catch {
+        case NonFatal(error) =>
+          pendingSessionCloses.remove(sessionHandle)
+          throw error
+      }
     }
   }
 
@@ -300,6 +327,8 @@ abstract class SessionManager(name: String) extends CompositeService(name) {
       }
 
     ThreadUtils.shutdown(timeoutChecker, Duration(shutdownTimeout, TimeUnit.MILLISECONDS))
+    ThreadUtils.shutdown(engineTimeoutChecker, Duration(shutdownTimeout, TimeUnit.MILLISECONDS))
+    ThreadUtils.shutdown(sessionCleanupExecutor, Duration(shutdownTimeout, TimeUnit.MILLISECONDS))
     ThreadUtils.shutdown(execPool, Duration(shutdownTimeout, TimeUnit.MILLISECONDS))
   }
 
@@ -358,7 +387,7 @@ abstract class SessionManager(name: String) extends CompositeService(name) {
         }
       }
       scheduleTolerableRunnableWithFixedDelay(
-        timeoutChecker,
+        engineTimeoutChecker,
         checkTask,
         interval,
         interval,
