@@ -36,7 +36,7 @@ upstream still applies. Fork-specific parts:
 | `extensions/server/kyuubi-oidc-auth` | Server-side OIDC/JWT authentication: `JwtTokenAuthenticationProvider` (Bearer), `JwtPasswordAuthenticationProvider` (JWT as the password for Thrift binary), `DenyPasswordAuthenticationProvider` |
 | `kyuubi-hive-jdbc/.../auth/oidc` | Client-side OIDC: auth code + PKCE, device flow, token cache. URL parameters in `OidcParams` |
 | `extensions/spark/kyuubi-spark-authz` | Ranger authz with an extra **StarRocks** service (catalog level) through `RangerServiceProfile` |
-| `kyuubi-server/.../server/compute`, `.../server/engineprofile` | Managed compute and engine profiles for the standalone Notebook backend. REST: `/api/v1/compute/jobs` (`ManagedComputeResource`), `/api/v1/engine-profiles` (`EngineProfilesResource`) |
+| `kyuubi-server/.../server/compute`, `.../server/engineprofile` | Managed compute and engine profiles for the standalone Notebook backend. REST: `/api/v1/compute/jobs` (`ManagedComputeResource`), `/api/v1/engine-profiles` (`EngineProfilesResource`). See `docs/deployment/engine-profiles.md` |
 | `kyuubi-server/.../api/v1/ArrowRowSetConverter` | Decodes Arrow results for REST clients |
 | `docker/python-for-notebook`, `spark/`, `hadoop/` | Spark images (3.5.5 and 4.1.4) with Gluten and extra jars |
 
