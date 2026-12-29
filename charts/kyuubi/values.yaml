@@ -256,6 +256,18 @@ sparkConf:
   #    spark.hadoop.fs.s3a.secret.key=********
   #    spark.hadoop.fs.s3a.path.style.access=true
   #    spark.hadoop.fs.s3a.fast.upload=true
+  #    # JVM options of driver and executor pods (the Spark image sets none)
+  #    spark.kubernetes.driverEnv.JAVA_TOOL_OPTIONS=--add-opens=java.security.jgss/sun.security.krb5=ALL-UNNAMED \
+  #      --add-exports=java.security.jgss/sun.security.krb5=ALL-UNNAMED \
+  #      --add-opens=java.security.jgss/sun.security.jgss=ALL-UNNAMED \
+  #      -Dio.netty.tryReflectionSetAccessible=true \
+  #      --add-opens=java.base/java.nio=ALL-UNNAMED \
+  #      --add-opens=java.base/jdk.internal.misc=ALL-UNNAMED \
+  #      --add-opens=java.base/sun.nio.ch=ALL-UNNAMED \
+  #      -Djava.security.krb5.conf=/etc/krb5.conf \
+  #      -Djava.security.krb5.realm=<REALM> \
+  #      -Djava.security.krb5.kdc=<kdc-host>
+  #    spark.executorEnv.JAVA_TOOL_OPTIONS=<same value as driverEnv.JAVA_TOOL_OPTIONS>
 
   # The value (templated string) is used for log4j2.properties file
   # See example at https://github.com/apache/spark/blob/master/conf/log4j2.properties.template and Spark documentation for more details

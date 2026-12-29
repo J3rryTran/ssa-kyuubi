@@ -108,8 +108,11 @@ Driver and executors use one interpreter, so a version mismatch cannot fail the 
 interactive backend and the first plot call raises.
 
 Other variables: `JAVA_HOME=/opt/java17`, `SPARK_HOME=/opt/spark`, `HADOOP_HOME=/opt/hadoop`,
-`HADOOP_CONF_DIR` and `YARN_CONF_DIR` (`/opt/hadoop/conf`), `LD_LIBRARY_PATH=/opt/hadoop/lib/native`,
-and Kerberos settings in `JAVA_TOOL_OPTIONS`.
+`HADOOP_CONF_DIR` and `YARN_CONF_DIR` (`/opt/hadoop/conf`), `LD_LIBRARY_PATH=/opt/hadoop/lib/native`.
+The image sets no `JAVA_TOOL_OPTIONS`: Java module options and Kerberos settings depend on the
+cluster and come from the Helm chart, through `spark.kubernetes.driverEnv.JAVA_TOOL_OPTIONS` and
+`spark.executorEnv.JAVA_TOOL_OPTIONS` in `sparkConf.sparkDefaults` (example in
+`charts/kyuubi/values.yaml`).
 
 ## 4. Build and verify
 

@@ -70,17 +70,7 @@ ENV HADOOP_CONF_DIR=/opt/hadoop/conf \
     PYSPARK_DRIVER_PYTHON=/usr/local/bin/python3.11 \
     MPLBACKEND=Agg \
     PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1 \
-    JAVA_TOOL_OPTIONS="--add-opens=java.security.jgss/sun.security.krb5=ALL-UNNAMED \
-    --add-exports=java.security.jgss/sun.security.krb5=ALL-UNNAMED \
-    --add-opens=java.security.jgss/sun.security.jgss=ALL-UNNAMED \
-    -Dio.netty.tryReflectionSetAccessible=true \
-    --add-opens=java.base/java.nio=ALL-UNNAMED \
-    --add-opens=java.base/jdk.internal.misc=ALL-UNNAMED \
-    --add-opens=java.base/sun.nio.ch=ALL-UNNAMED \
-    -Djava.security.krb5.conf=/etc/krb5.conf \
-    -Djava.security.krb5.realm=KNAB.COM \
-    -Djava.security.krb5.kdc=krb5-kdc.hdfs.svc.cluster.local"
+    PYTHONDONTWRITEBYTECODE=1
 
 WORKDIR ${SPARK_HOME}
 
