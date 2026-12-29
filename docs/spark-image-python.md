@@ -44,10 +44,11 @@ The build is multi-stage:
 1. **jars**: Maven runs the pom and downloads the extra jars from Maven Central (Hive, Iceberg,
    hadoop-aws and AWS SDK, StarRocks, Solr, Calcite, GraalVM JS, OpenLineage, kafka-clients,
    Celeborn client).
-   The Gluten tarball comes from `downloads.apache.org` through `spark/fetch-apache.sh` (parallel,
-   resumable, sha512-verified, kept in a BuildKit cache), and its `gluten-velox-bundle-*.jar` is
-   added to the same set. That host only keeps current releases; for an older Gluten version pass
-   `MVN_ARGS="-Dapache.mirror=https://archive.apache.org/dist"`.
+   The Gluten tarball comes from `spark/fetch-apache.sh` (parallel, resumable, sha512-verified,
+   kept in a BuildKit cache), and its `gluten-velox-bundle-*.jar` is added to the same set. Mirrors
+   are tried in order: `dlcdn.apache.org`, `downloads.apache.org`, then `archive.apache.org` (the
+   only one that keeps old releases). To force one mirror, pass
+   `MVN_ARGS="-Dapache.mirrors=<mirror>"`.
 2. **spark**: only `/opt/spark`, `entrypoint.sh` and `decom.sh` are taken from the official Spark
    image, not its OS, Java or Python. `R`, `data`, `examples`, `tests`, `bin/*.cmd`, `bin/sparkR`
    and `rocksdbjni-*.jar` are removed. The bundled Hive jars are replaced by the ones from the pom;

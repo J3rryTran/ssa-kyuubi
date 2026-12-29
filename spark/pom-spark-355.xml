@@ -13,7 +13,7 @@
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 
-        <apache.mirror>https://downloads.apache.org</apache.mirror>
+        <apache.mirrors>https://dlcdn.apache.org https://downloads.apache.org https://archive.apache.org/dist</apache.mirrors>
         <download.connections>16</download.connections>
         <download.cache.dir>${user.home}/.cache/apache-dist</download.cache.dir>
         <fetch.script>${project.basedir}/fetch-apache.sh</fetch.script>
@@ -22,7 +22,7 @@
 
         <gluten.version>1.8.0</gluten.version>
         <gluten.archive.name>apache-gluten-${gluten.version}-bin-spark-3.5.tar.gz</gluten.archive.name>
-        <gluten.archive.url>${apache.mirror}/gluten/${gluten.version}/${gluten.archive.name}</gluten.archive.url>
+        <gluten.archive.path>gluten/${gluten.version}/${gluten.archive.name}</gluten.archive.path>
         <gluten.archive.sha512>85d35eb860b1f05f35aba0aa2626239e53a86c81c36cc525117d620471435db67a4073d0dc61d9f3c46267504149f751d2df728b2b5e565f0e4e769e64f45549</gluten.archive.sha512>
 
         <hive.version>3.1.3</hive.version>
@@ -244,10 +244,11 @@
                             <target>
                                 <exec executable="bash" failonerror="true">
                                     <arg value="${fetch.script}"/>
-                                    <arg value="${gluten.archive.url}"/>
+                                    <arg value="${gluten.archive.path}"/>
                                     <arg value="${gluten.archive.sha512}"/>
                                     <arg value="${download.cache.dir}/${gluten.archive.name}"/>
                                     <arg value="${download.connections}"/>
+                                    <arg value="${apache.mirrors}"/>
                                 </exec>
                                 <delete dir="${project.build.directory}/gluten-dist"/>
                                 <mkdir dir="${project.build.directory}/gluten-dist"/>
