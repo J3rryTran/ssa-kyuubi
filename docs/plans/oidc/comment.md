@@ -1,5 +1,7 @@
 # Review Comments
 
+> Status: **resolved** in the design and the code. Documentation: `docs/security/oidc.md`.
+
 The current design is generally solid and technically feasible. However, several assumptions should be clarified or relaxed to avoid constraining the implementation unnecessarily.
 
 ---

@@ -1,5 +1,7 @@
 # OIDC / Keycloak SSO for Apache Kyuubi — Deployment & Usage Guide
 
+> Outdated — see `docs/security/oidc.md`. Section 7 (Web UI SSO, BFF) is no longer in the code.
+
 This guide covers the OIDC single-sign-on capability implemented on top of Apache Kyuubi 1.10.3. It
 is the operator/user companion to the design in `OIDC_SSO_FEASIBILITY_AND_DESIGN.md`.
 

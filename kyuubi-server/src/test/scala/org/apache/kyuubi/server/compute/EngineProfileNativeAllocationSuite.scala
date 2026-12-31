@@ -368,4 +368,49 @@ class EngineProfileNativeAllocationSuite extends ComputeTestBase {
     assert(allocation.launchSnapshot.sparkConfig("spark.driver.extraClassPath") ===
       s"/opt/runtime/ranger-conf:$BundleClassPath")
   }
+
+  test("Spark defaults select the Celeborn shuffle manager for each acceleration mode") {
+    val directory = Files.createTempDirectory("celeborn-spark-defaults")
+    val sharedSettings = Map(
+      "spark.celeborn.master.endpoints" -> "celeborn-master:9097",
+      "spark.celeborn.client.spark.shuffle.writer" -> "hash",
+      "spark.celeborn.client.push.replicate.enabled" -> "false",
+      "spark.celeborn.client.spark.shuffle.fallback.policy" -> "NEVER",
+      "spark.shuffle.service.enabled" -> "false",
+      "spark.serializer" -> "org.apache.spark.serializer.KryoSerializer",
+      "spark.sql.adaptive.localShuffleReader.enabled" -> "false")
+    val nativeFallback = "spark.gluten.sql.columnar.shuffle.celeborn.fallback.enabled"
+    val secretKey = "spark.celeborn.test.secret"
+    val defaults = sharedSettings ++ Map(
+      "spark.shuffle.manager" -> CelebornShuffle,
+      nativeFallback -> "false",
+      secretKey -> "never-persist")
+    Files.write(
+      directory.resolve("spark-defaults.conf"),
+      defaults.map { case (key, value) => s"$key=$value" }.mkString("\n")
+        .getBytes(StandardCharsets.UTF_8))
+    conf.set("kyuubi.engineEnv.SPARK_CONF_DIR", directory.toString)
+
+    val vanilla = manager.engineProfiles.create(alice, request("vanilla", Map.empty))
+    val velox = nativeProfile()
+    Seq(vanilla -> CelebornShuffle, velox -> NativeCelebornShuffle).foreach {
+      case (profile, shuffleManager) =>
+        val allocation = manager.computeAllocations.acquireInteractive(
+          alice,
+          profile.profileId,
+          ComputeWorkloadType.NOTEBOOK)
+        val stored = manager.computeStore.getAllocation(allocation.id).get
+        val routing = manager.computeAllocations.routingConfiguration(stored)
+        assert(routing("spark.shuffle.manager") === shuffleManager)
+        sharedSettings.foreach { case (key, value) => assert(routing(key) === value) }
+        assert(!routing.contains(secretKey))
+        if (shuffleManager == NativeCelebornShuffle) {
+          assert(routing(nativeFallback) === "false")
+          assert(routing("spark.plugins").contains(NativePlugin))
+        } else {
+          assert(!routing.contains(nativeFallback))
+          assert(!routing("spark.plugins").contains(NativePlugin))
+        }
+    }
+  }
 }

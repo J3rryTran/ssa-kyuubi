@@ -98,7 +98,7 @@ rbac:
       verbs: ["create", "get", "list", "watch", "delete", "deletecollection"]
     - apiGroups: [""]
       resources: ["services"]
-      verbs: ["get", "list", "watch", "create", "patch", "delete"]
+      verbs: ["get", "list", "watch", "create", "patch", "delete", "deletecollection"]
     - apiGroups: [""]
       resources: ["configmaps"]
       verbs: ["get", "create", "patch", "delete"]

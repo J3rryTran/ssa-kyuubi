@@ -1,5 +1,7 @@
 # OIDC / Keycloak SSO for Apache Kyuubi 1.10.3 — Feasibility Analysis & Architecture Design
 
+> Status: **implemented**. The Web UI and BFF parts were removed later. Documentation: `docs/security/oidc.md`.
+
 > Status: **Feasibility + design review deliverable — Revision 2.** Implementation is intentionally
 > NOT started yet (per the task brief: "Do not begin implementation until the feasibility analysis and
 > architecture review are complete"). Section 12 contains the phased implementation plan to be

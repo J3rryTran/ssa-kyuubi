@@ -295,8 +295,7 @@ class ComputeAllocationService(
         ComputeAllocationService.InternalAllocationIdKey -> allocation.id,
         "kyuubi.engine.type" -> allocation.engineType,
         "kyuubi.engine.share.level" -> allocation.shareLevel,
-        "kyuubi.engine.share.level.subdomain" -> allocation.subdomain,
-        "kyuubi.engine.share.level.sub.domain" -> allocation.subdomain)
+        "kyuubi.engine.share.level.subdomain" -> allocation.subdomain)
   }
 
   /**

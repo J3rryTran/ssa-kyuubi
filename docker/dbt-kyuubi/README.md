@@ -20,22 +20,23 @@ limitations under the License.
 # dbt-kyuubi standalone 0.2.0
 
 Python >=3.10; dbt Core >=1.12,<1.13; dbt-spark[PyHive]==1.10.3.
-Tham chiếu Spark 3.5.5 / Python runtime 3.10 / Java 17; CLI có thể dùng Python 3.12.
-Dependency đã pin, **chưa nghiệm thu trên standalone**.
+Reference runtime: Spark 3.5.5 / Python 3.10 / Java 17; the CLI can use Python 3.12.
+Dependencies are pinned but **not yet validated on standalone**.
 
-- Direct CLI: Profile ID, không unbound run ID; Gateway reuse interactive.
-- Managed CLI: Notebook workload API cấp JOB binding; SQL/Python cùng allocation.
-- Python table mặc định Iceberg; incremental registry có merge/append/insert_overwrite/microbatch.
-  Giữ điều kiện unique_key/partition_by/event_time/begin/batch_size/schema change trong validation.
-- Chỉ package trong Spark image đợt này, chưa persistent env build.
-- Không cam kết Delta runtime, Python view/ephemeral, managed OIDC/Thrift hoặc mọi command managed.
-- Không suy ra production support chỉ từ kế thừa dbt-spark.
+- Direct CLI: uses a Profile ID, no unbound run ID; the Gateway reuses the interactive engine.
+- Managed CLI: the Notebook workload API issues a JOB binding; SQL and Python share one allocation.
+- Python tables default to Iceberg. The incremental registry supports merge, append,
+  insert_overwrite and microbatch, and validation keeps the unique_key, partition_by, event_time,
+  begin, batch_size and schema change rules.
+- Packages come only from the Spark image for now; there is no persistent environment build yet.
+- Not guaranteed: Delta runtime, Python views/ephemeral models, managed OIDC/Thrift, and every
+  managed command.
+- Inheriting from dbt-spark does not by itself mean production support.
 
 ~~~bash
-python -m pip install -e '/root/kyuubi-standalone-compute/docker/dbt-kyuubi[test]'
-python -m pytest /root/kyuubi-standalone-compute/docker/dbt-kyuubi/tests/unit -vv
+python -m pip install -e 'docker/dbt-kyuubi[test]'
+python -m pytest docker/dbt-kyuubi/tests/unit -vv
 ~~~
 
-Test integration cần Kyuubi/Spark/Iceberg thật. Chỉ chạy test_managed_compute.py khi bật
-KYUUBI_MANAGED_E2E=1 và chuẩn bị credentials test. Không chạy fixture trên dữ liệu production.
-Xem [P7b handoff](../../plans/P7B_STANDALONE_COMPUTE_HANDOFF.md) về migration/API/Helm/E2E và CLI.
+Integration tests need a real Kyuubi, Spark and Iceberg. Run `test_managed_compute.py` only with
+`KYUUBI_MANAGED_E2E=1` and test credentials ready. Never run the fixtures against production data.

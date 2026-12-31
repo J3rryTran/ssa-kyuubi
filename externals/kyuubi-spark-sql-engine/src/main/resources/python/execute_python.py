@@ -24,6 +24,7 @@ import json
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import traceback
@@ -41,6 +42,11 @@ if sys.version_info[0] < 3:
     sys.exit("Python < 3 is unsupported.")
 
 os.environ["PYSPARK_PYTHON"] = os.environ.get("PYSPARK_PYTHON", sys.executable)
+
+# add kyuubi-session-pip to sys.path if present
+session_pip_dir = os.path.join(os.getcwd(), "kyuubi-session-pip")
+if os.path.exists(session_pip_dir) and session_pip_dir not in sys.path:
+    sys.path.insert(0, session_pip_dir)
 
 # add pyspark to sys.path
 
@@ -543,26 +549,162 @@ def _pip_timeout():
         return 300
 
 
-def magic_pip(rest=""):
-    """`%pip install <packages>` - install libraries for this session only.
+def _normalize_dist_name(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
 
-    Only `install` is accepted. Anything else gets a plain message rather than a pip error the
-    user would have to decode, because the other subcommands either do nothing useful against a
-    --target directory or would remove a library the image provides for everyone.
+
+def _session_dist_infos(target):
+    """Maps normalized distribution name -> its .dist-info directory under the session target."""
+    found = {}
+    for info_dir in glob(os.path.join(target, "*.dist-info")):
+        name = None
+        metadata = os.path.join(info_dir, "METADATA")
+        if os.path.isfile(metadata):
+            with io.open(metadata, encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    if line.lower().startswith("name:"):
+                        name = line.split(":", 1)[1].strip()
+                        break
+                    if not line.strip():
+                        break
+        if not name:
+            name = os.path.basename(info_dir)[:-len(".dist-info")].rsplit("-", 1)[0]
+        found[_normalize_dist_name(name)] = info_dir
+    return found
+
+
+def _uninstall_from_target(target, packages):
+    """Removes distributions installed by `%pip install` from the session target only.
+
+    `pip uninstall` has no --target, and pointed at the interpreter it would remove packages the
+    image provides for every user. Instead each distribution's RECORD lists the files it owns, and
+    only files that resolve inside the session target are deleted.
     """
+    root = os.path.realpath(target)
+    installed = _session_dist_infos(target)
+    missing = [p for p in packages if _normalize_dist_name(p) not in installed]
+    if missing:
+        raise PipError(
+            "Not installed in this session: %s. %%pip uninstall only removes packages added with "
+            "%%pip install; packages that come with the Spark image cannot be removed."
+            % ", ".join(missing))
+
+    lines = []
+    for package in packages:
+        info_dir = installed[_normalize_dist_name(package)]
+        record = os.path.join(info_dir, "RECORD")
+        if not os.path.isfile(record):
+            raise PipError(
+                "Cannot uninstall %s: its RECORD file is missing, so the files it owns are unknown."
+                % package)
+        with io.open(record, encoding="utf-8", errors="replace") as handle:
+            entries = [line.split(",", 1)[0] for line in handle if line.strip()]
+        parents = set()
+        for entry in entries:
+            path = os.path.realpath(os.path.join(target, entry))
+            if not path.startswith(root + os.sep) or not os.path.isfile(path):
+                continue
+            os.remove(path)
+            parents.add(os.path.dirname(path))
+        for directory in sorted(parents, key=len, reverse=True):
+            while directory.startswith(root + os.sep):
+                pycache = os.path.join(directory, "__pycache__")
+                if os.path.isdir(pycache) and not any(
+                        not name.endswith(".pyc") for name in os.listdir(pycache)):
+                    for name in os.listdir(pycache):
+                        os.remove(os.path.join(pycache, name))
+                    os.rmdir(pycache)
+                if os.listdir(directory):
+                    break
+                os.rmdir(directory)
+                directory = os.path.dirname(directory)
+        if os.path.isdir(info_dir) and os.path.realpath(info_dir).startswith(root + os.sep):
+            shutil.rmtree(info_dir)
+        removed = os.path.basename(info_dir)[:-len(".dist-info")]
+        lines.append("Successfully uninstalled %s" % removed)
+
+    importlib.invalidate_caches()
+    lines.append("Modules already imported stay loaded until the Python runtime restarts.")
+    return {"text/plain": "\n".join(lines) + "\n"}
+
+
+def magic_pip(rest=""):
+    """`%pip install`, `%pip uninstall` or `%pip list` for the current session."""
     args = rest.split()
     if not args:
         raise PipError(
-            "%pip requires a subcommand. Use: %pip install <packages>")
-    if args[0] != "install":
+            "%pip requires a subcommand. Use: %pip install <packages>, "
+            "%pip uninstall <packages> or %pip list")
+    subcommand = args[0]
+    if subcommand not in ("install", "uninstall", "list"):
         raise PipError(
-            "Only '%%pip install' is supported, not '%%pip %s'. "
-            "Use: %%pip install <packages>" % args[0])
+            "Only '%%pip install', '%%pip uninstall' and '%%pip list' are supported, not "
+            "'%%pip %s'. Use: %%pip install <packages>, %%pip uninstall <packages> or %%pip list"
+            % subcommand)
+
+    target = _pip_target_dir()
+
+    if subcommand == "list":
+        command = [
+            sys.executable,
+            "-m",
+            "pip",
+            "list",
+            "--disable-pip-version-check",
+        ] + args[1:]
+
+        env = os.environ.copy()
+        if os.path.exists(target):
+            env["PYTHONPATH"] = target + os.pathsep + env.get("PYTHONPATH", "")
+
+        timeout = _pip_timeout()
+        try:
+            completed = subprocess.run(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=timeout,
+                env=env,
+            )
+        except subprocess.TimeoutExpired:
+            raise PipError("pip list timed out after %d seconds." % timeout)
+        except FileNotFoundError:
+            raise PipError(
+                "pip is not available in this image: '%s -m pip' was not found." % sys.executable)
+
+        log = completed.stdout.decode("utf-8", "replace") if completed.stdout else ""
+        if completed.returncode != 0:
+            raise PipError("pip list failed with exit code %d:\n%s" % (completed.returncode, log))
+        # pip does not always enumerate a --target directory found through PYTHONPATH, so list it
+        # on its own. Older pips without --path just skip this section.
+        try:
+            session = subprocess.run(
+                command + ["--path", target],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=timeout,
+                env=env,
+            )
+            session_log = session.stdout.decode("utf-8", "replace") if session.stdout else ""
+            if session.returncode == 0 and session_log and session_log != log:
+                log += "\n\nSession-scoped packages:\n" + session_log
+        except (subprocess.TimeoutExpired, FileNotFoundError):
+            pass
+        return {"text/plain": log}
+
+    if subcommand == "uninstall":
+        packages = [arg for arg in args[1:] if arg not in ("-y", "--yes")]
+        options = [arg for arg in packages if arg.startswith("-")]
+        if options:
+            raise PipError("%%pip uninstall does not support %s" % ", ".join(options))
+        if not packages:
+            raise PipError("No packages given. Use: %pip uninstall <packages>")
+        return _uninstall_from_target(target, packages)
+
     packages = args[1:]
     if not packages:
         raise PipError("No packages given. Use: %pip install <packages>")
 
-    target = _pip_target_dir()
     command = [
         sys.executable,
         "-m",

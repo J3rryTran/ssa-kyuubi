@@ -1,0 +1,24 @@
+ARG BASE_IMAGE=debian:bookworm-slim
+FROM ${BASE_IMAGE} AS hadoop-dist
+ARG HADOOP_VERSION=3.3.4
+ARG KEEP_STATIC=false
+
+COPY ${HADOOP_VERSION}/ /opt/hadoop/
+
+RUN set -e; cd /opt/hadoop; \
+    for f in lib/native/*.so; do \
+        if [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %s "$f")" -lt 256 ]; then \
+            target="$(cat "$f")"; \
+            if [ -f "lib/native/$target" ]; then ln -sf "$target" "$f"; fi; \
+        fi; \
+    done; \
+    rm -rf share/doc lib/native/examples; \
+    if [ "${KEEP_STATIC}" != "true" ]; then rm -f lib/native/*.a; fi; \
+    find . -name "*.cmd" -delete; \
+    find bin sbin libexec -type f -exec chmod a+rx {} +; \
+    chmod -R a+rX .; \
+    test -L lib/native/libhadoop.so; \
+    test -x bin/hadoop
+
+FROM scratch
+COPY --from=hadoop-dist /opt/hadoop/ /opt/hadoop/

@@ -301,6 +301,7 @@ class EngineProfileLaunchResolverSuite extends KyuubiFunSuite {
     assert(resolver.policy.capabilities.supportedModes.contains("GLUTEN_VELOX"))
     val launch = resolver.resolve(snapshot())
     val config = launch.sparkConfig
+    assert(config("spark.shuffle.manager") === NativeShuffle)
     assert(config("spark.sql.extensions") === settings("spark.sql.extensions"))
     assert(config("spark.plugins") === s"org.example.OtherPlugin,$NativePlugin")
     assert(config("spark.driver.extraClassPath") === s"/opt/runtime/ranger-conf:$BundleClassPath")
@@ -515,6 +516,7 @@ class EngineProfileLaunchResolverSuite extends KyuubiFunSuite {
     Seq(
       "spark.plugins" -> NativePlugin,
       "spark.shuffle.manager" -> NativeShuffle,
+      "spark.shuffle.manager" -> NativeCelebornShuffle,
       "spark.driver.extraClassPath" -> BundleClassPath,
       "spark.gluten.enabled" -> "true").foreach { pair =>
       assert(intercept[ComputeException] {
@@ -596,6 +598,7 @@ class EngineProfileLaunchResolverSuite extends KyuubiFunSuite {
       native.copy(resourceEstimate = None),
       native.copy(acceleration = "NONE"),
       native.copy(executorImageReference = Some("spark:latest")),
+      native.copy(sparkConfig = native.sparkConfig + ("spark.shuffle.manager" -> CelebornShuffle)),
       native.copy(sparkConfig = native.sparkConfig - "spark.plugins")).foreach { corrupt =>
       intercept[ComputeException](validateFrozen(corrupt))
     }

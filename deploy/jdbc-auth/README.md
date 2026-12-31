@@ -15,144 +15,116 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# Task 1: Authentication storage và vòng đời Gateway service account
+# Authentication storage for the Gateway service account
 
-Phạm vi: PostgreSQL 16, schema `kyuubi_auth` trong DB đã chốt `kyuubi_standalone_test`.
-Đây là công cụ quản trị chạy tường minh; Gateway/Notebook không tự chạy DDL hoặc tạo account.
+Admin scripts for the PostgreSQL table that the Gateway's JDBC authentication provider reads.
+They target PostgreSQL 16 and the schema `kyuubi_auth`. They are run by hand: neither the Gateway
+nor Notebook runs this DDL or creates accounts on its own.
 
-**Chưa áp dụng lên k3s. Chưa chạy unit/integration test.** Không thay LDAP của Notebook,
-authentication của Gateway, metadata database, Engine Profile store hay Ranger.
+How the Gateway uses this table is described in
+[charts/kyuubi/JDBC_SERVICE_ACCOUNT.md](../../charts/kyuubi/JDBC_SERVICE_ACCOUNT.md).
 
-## Hai loại credential khác nhau
+## Two different credentials
 
-- `kyuubi-sa`: logical account trong bảng auth, backend dùng để xác thực với Gateway.
-  Secret ngẫu nhiên 256 bit được lưu thành file riêng quyền `0600`; DB chỉ giữ bcrypt hash.
-- `kyuubi_auth_reader`: PostgreSQL login để JDBC provider đọc bảng trên.
-  Mật khẩu DB riêng, không phải secret của `kyuubi-sa`. Role mới khởi tạo là `NOLOGIN`;
-  DBA phải đặt mật khẩu rồi bật LOGIN trước Task 2.
+- `kyuubi-sa`: a logical account in the auth table. The Notebook backend uses it to log in to the
+  Gateway. Its random 256-bit secret is written to a private `0600` file; the database keeps only
+  the bcrypt hash.
+- `kyuubi_auth_reader`: the PostgreSQL login the JDBC provider uses to read that table. It has its
+  own database password, not the `kyuubi-sa` secret. The role is created as `NOLOGIN`; a DBA sets a
+  password and enables `LOGIN`.
 
-Không cấp một trong hai credential này cho browser/người dùng CLI thông thường.
-User Notebook vẫn đăng nhập LDAP. Quyền proxy/effective user và Ranger được nối ở các task sau.
+Never give either credential to browsers or to regular CLI users.
 
-## File và hành vi
+## Files
 
-- `schema.sql`: kiểm tra/cài `pgcrypto` tại `public`, tạo schema/table auth, kiểm tra dạng
-  hash và version, không đụng bảng metadata/Profile.
-- `reader-role.sql`: cấp CONNECT, USAGE và SELECT auth table; không cấp DML/DDL hoặc quyền
-  đọc metadata. Refuse nếu role có đặc quyền, membership hoặc quyền trên bảng ứng dụng khác.
-- `authentication-query.sql`: trả `SELECT 1` chỉ khi account enabled và secret đúng.
-  Hash sai định dạng, secret trống/quá dài hoặc account không tồn tại không trả dòng.
-- `service_accounts.py`: init, provision, status, verify, disable, enable và rotate.
-  Dùng parameter binding; không ghép credential vào SQL hay in hash/secret.
-- `tests/`: unit test không cần DB; integration test tự tạo PostgreSQL container riêng.
+- `schema.sql`: checks/installs `pgcrypto` in `public`, creates the auth schema and table, checks
+  the hash format and version. It does not touch metadata or Profile tables.
+- `reader-role.sql`: grants CONNECT, USAGE and SELECT on the auth table only, no DML/DDL and no
+  access to metadata. Refuses a role that has extra privileges, memberships or grants on other
+  application tables.
+- `authentication-query.sql`: returns `SELECT 1` only for an enabled account with the right secret.
+  A malformed hash, an empty or too long secret, or an unknown account returns no row.
+- `service_accounts.py`: `init`, `provision`, `status`, `verify`, `disable`, `enable`, `rotate`,
+  `query`. Uses parameter binding; never puts credentials into SQL or prints hashes or secrets.
 
-Init chạy trong một transaction. Không nhận schema/table/reader role có sẵn mà không có marker
-do bộ script này tạo; không tự sửa quyền PUBLIC của database dùng chung. Nếu kiểm tra quyền
-bị fail, DBA cần rà soát grants trước, không mở quyền rộng để vượt qua.
+`init` runs in one transaction. It refuses an existing schema, table or reader role that it did not
+create (it checks for its own marker), and it does not change `PUBLIC` grants on a shared database.
+If a privilege check fails, the DBA reviews the grants first; do not open wider access to get past it.
 
-## 1. Cài dependency vào virtualenv quản trị riêng
+## 1. Install dependencies
 
-Python 3.10+; không cài vào virtualenv dbt.
+Python 3.10+, in a separate admin virtualenv (not the dbt one):
 
 ```bash
-cd /root/kyuubi-standalone-compute
-python3 -m venv /root/.venvs/kyuubi-jdbc-auth
-source /root/.venvs/kyuubi-jdbc-auth/bin/activate
+python3 -m venv <venv-dir>
+source <venv-dir>/bin/activate
 python -m pip install -r deploy/jdbc-auth/requirements.txt
 ```
 
-## 2. Chạy test trước, chưa thay database đang dùng
+## 2. Admin connection
 
-Unit test:
+Use a libpq service file and passfile outside Git, mode `0600`, in a `0700` directory. Never pass
+the password as a CLI argument or DSN, or leave it in shell history.
 
-```bash
-python -m unittest discover -s deploy/jdbc-auth/tests -p 'test_unit.py' -v
-```
-
-Integration test cần Docker hoạt động, được quyền chạy container và truy cập image
-`postgres:16-alpine`. Không dùng Testcontainers hay thông tin database live:
-
-```bash
-KYUUBI_JDBC_AUTH_INTEGRATION=1 \
-python -m unittest discover -s deploy/jdbc-auth/tests -p 'test_postgres.py' -v
-```
-
-Test chỉ publish PostgreSQL lên cổng loopback ngẫu nhiên, bật SCRAM cho kết nối TCP,
-tự dừng đúng container do nó tạo. Các lệnh TRUNCATE/ALTER trong test chỉ nhằm database
-container này. Không đọc credential của PostgreSQL trên k3s. Nếu process bị kill cứng,
-kiểm tra container test còn chạy trước khi dọn; không dùng prune toàn bộ host.
-
-Phải có kết quả chạy thực tế trước khi đánh dấu PASS. Bộ test SQL này chưa thay thế
-test provider JDBC trong Gateway thật và nghiệm thu Notebook/Ranger.
-
-## 3. Chuẩn bị kết nối quản trị — chỉ làm khi đã duyệt áp dụng DB
-
-Dùng libpq service file và passfile ngoài Git, quyền `0600`, thư mục riêng `0700`.
-Không truyền password qua tham số CLI/DSN hoặc ghi vào shell history.
-
-Ví dụ service file, không chứa password:
+Example service file (no password in it):
 
 ```ini
 [kyuubi-auth-admin]
-host=127.0.0.1
-port=15432
-dbname=kyuubi_standalone_test
-user=kyuubi
+host=<host>
+port=5432
+dbname=<database>
+user=<admin-user>
 ```
 
-Cổng trên chỉ là ví dụ nếu chủ động port-forward PostgreSQL về máy quản trị.
-DBA xác nhận đúng endpoint/database; kiểm tra danh tính kết nối trước khi chạy init.
-Passfile dùng định dạng libpq và nhập bằng editor bảo mật, không dán mật khẩu vào chat.
-
 ```bash
-export PGSERVICEFILE=/root/.config/kyuubi-jdbc-auth/pg_service.conf
-export PGPASSFILE=/root/.config/kyuubi-jdbc-auth/pgpass
+export PGSERVICEFILE=<dir>/pg_service.conf
+export PGPASSFILE=<dir>/pgpass
 export PGSERVICE=kyuubi-auth-admin
 
 python deploy/jdbc-auth/service_accounts.py status
 ```
 
-Trước init, status sẽ báo lỗi vì schema chưa tồn tại; đây không phải tín hiệu cho phép
-bypass kiểm tra. Có thể kiểm tra kết nối bằng `psql -X -c 'SELECT current_database(), current_user'`.
-Script chặn DB khác tên mặc định; `--expected-database` chỉ là guard theo tên DB, không
-xác nhận endpoint/cluster thay DBA.
+Before `init`, `status` fails because the schema does not exist yet. You can check the connection
+with `psql -X -c 'SELECT current_database(), current_user'`. The script refuses a database whose
+name differs from `--expected-database`; that is only a name check, the DBA still confirms the
+endpoint.
 
-## 4. Init và provision — có ghi DB, không chạy tự động
+## 3. Init and provision (writes to the database)
 
-Quyền quản trị cần đủ để cài extension, tạo schema/table/role và cấp quyền.
-Bước này chỉ được thực hiện sau khi chọn đúng DB. Không đưa SQL này vào Flyway Notebook.
+The admin login needs rights to install the extension, create the schema, table and role, and grant
+privileges. Do not put this SQL into Notebook's Flyway migrations.
 
 ```bash
 python deploy/jdbc-auth/service_accounts.py --apply init
 
-install -d -m 0700 /root/.local/share/kyuubi-jdbc-auth
+install -d -m 0700 <secret-dir>
 
 python deploy/jdbc-auth/service_accounts.py --apply provision \
-  --secret-file /root/.local/share/kyuubi-jdbc-auth/kyuubi-sa-v1.secret
+  --secret-file <secret-dir>/kyuubi-sa-v1.secret
 
 python deploy/jdbc-auth/service_accounts.py status
 python deploy/jdbc-auth/service_accounts.py verify \
-  --secret-file /root/.local/share/kyuubi-jdbc-auth/kyuubi-sa-v1.secret
+  --secret-file <secret-dir>/kyuubi-sa-v1.secret
 ```
 
-Mặc định chỉ provision `kyuubi-sa`; chưa tạo các account người dùng LDAP trong bảng này.
-Output chỉ có metadata: enabled, version và timestamps. `verify` trả exit 0 khi được nhận,
-1 khi bị từ chối, 2 khi kết nối/query/file lỗi; mọi trường hợp lỗi đều không được coi là pass.
+Every command that changes the database needs `--apply` before the subcommand. By default only
+`kyuubi-sa` is provisioned. Output shows metadata only: enabled, version and timestamps. `verify`
+exits 0 when accepted, 1 when rejected, 2 on a connection, query or file error.
 
-Secret file đã tồn tại phải private và hợp lệ. Script không theo symlink/hardlink, không
-ghi đè file, không tự sinh secret mới cho account đã tồn tại nhưng mất file.
-Chạy lại provision với cùng file giữ nguyên hash/version/enabled, kể cả đã disable.
+An existing secret file must be private and valid. The script does not follow symlinks or
+hardlinks, does not overwrite files, and does not generate a new secret for an existing account
+whose file was lost. Running `provision` again with the same file keeps hash, version and enabled
+state, even if the account is disabled.
 
-**Giữ file secret nếu thao tác lỗi hoặc không rõ commit thành công chưa.**
-Retry dùng đúng file đó; không xóa rồi tạo credential mới. Nếu file bị mất, dùng quy trình
-rotate tường minh, không cố ghi đè account.
+**Keep the secret file if a command fails or you are not sure it committed.** Retry with the same
+file. If the file is lost, use `rotate`.
 
-Chuyển credential từ file này sang Kubernetes Secret/secret manager là bước triển khai
-Task 2/3, sau khi chốt key reference. Không commit file secret hoặc bản YAML chứa secret.
+Moving the secret into a Kubernetes Secret or secret manager is a deployment step. Never commit the
+secret file or YAML that contains it.
 
-### Bật PostgreSQL reader login
+### Enable the reader login
 
-Trong `psql -X` bằng kết nối quản trị đã kiểm tra:
+In `psql -X` with the admin connection:
 
 ```sql
 SET password_encryption = 'scram-sha-256';
@@ -160,70 +132,62 @@ SET password_encryption = 'scram-sha-256';
 ALTER ROLE kyuubi_auth_reader LOGIN;
 ```
 
-`\password` hỏi mật khẩu ở terminal; không viết plaintext vào `ALTER ROLE ... PASSWORD`.
-Lưu credential DB reader riêng trong secret manager. JDBC provider sẽ dùng role này,
-không dùng PostgreSQL superuser `kyuubi`. Chạy lại init không xóa password hoặc tắt LOGIN.
+`\password` prompts in the terminal; never write the plaintext into `ALTER ROLE ... PASSWORD`.
+Running `init` again does not clear the password or disable `LOGIN`. Check `verify` with a
+separate service entry that logs in as `kyuubi_auth_reader`, not only as admin.
 
-Kiểm tra query/verify bằng một libpq service riêng đăng nhập `kyuubi_auth_reader`,
-không chỉ bằng admin, trước Task 2.
+## 4. Disable, enable and rotate
 
-## 5. Disable, enable và rotate
-
-Disable chỉ ngăn lần xác thực sau, không tự đóng session/engine đang mở:
+`disable` blocks future logins only. It does not close sessions or engines already open:
 
 ```bash
 python deploy/jdbc-auth/service_accounts.py --apply disable
 ```
 
-Enable phải là thao tác riêng, có đúng secret hiện hành:
+`enable` is a separate step and needs the current secret:
 
 ```bash
 python deploy/jdbc-auth/service_accounts.py --apply enable \
-  --secret-file /root/.local/share/kyuubi-jdbc-auth/kyuubi-sa-v1.secret
+  --secret-file <secret-dir>/kyuubi-sa-v1.secret
 ```
 
-Rotate cần version lấy từ status và một file secret mới:
+`rotate` needs the version from `status` and a new secret file:
 
 ```bash
 python deploy/jdbc-auth/service_accounts.py status
 
 python deploy/jdbc-auth/service_accounts.py --apply rotate --expected-version 1 \
-  --secret-file /root/.local/share/kyuubi-jdbc-auth/kyuubi-sa-v2.secret
+  --secret-file <secret-dir>/kyuubi-sa-v2.secret
 ```
 
-DB dùng một hash hiện hành: sau commit, secret cũ không được nhận nữa. Chạy lại đúng lệnh
-với file v2 trả `ROTATION_ALREADY_APPLIED`, không rotate lần nữa. Version lệch khác bị từ chối.
-Rotate giữ nguyên disabled/enabled, không ngầm enable.
+There is one current hash: after the commit the old secret stops working. Running the same command
+again with the v2 file returns `ROTATION_ALREADY_APPLIED` and does nothing. A wrong version is
+rejected. Rotation keeps the enabled/disabled state.
 
-Không cam kết zero-downtime: khi Gateway dùng JDBC thật, cần cửa sổ bảo trì, cập nhật Secret
-cho các backend/runner tin cậy rồi rollout/verify. Nếu disable trước rotate, chỉ enable sau
-khi các client đã có credential mới. Không rollback DB bằng file secret cũ; nếu cần khôi phục,
-thực hiện rotation mới có kiểm soát.
+Rotation is not zero-downtime. Plan a maintenance window, update the Secret for the backends and
+trusted runners, then roll out and verify. Do not roll back by restoring an old secret file; do a
+new controlled rotation instead.
 
-## 6. Query cho Task 2 và giới hạn
+## 5. Query and limits
 
-Lấy query một dòng, không kèm license comment:
+Print the query as one line, without the license comment:
 
 ```bash
 python deploy/jdbc-auth/service_accounts.py query
 ```
 
-Giữ nguyên placeholder `${user}`/`${password}`; JDBC provider sẽ bind từng vị trí.
-Không dùng shell `eval`/heredoc có expansion khi chép query. Regex dùng `[$]` thay escape
-backslash để tránh bị Properties loader nuốt ký tự. Provider chỉ kiểm tra có dòng trả về,
-vì vậy không thay query bằng `SELECT secret_hash = ...` mà vẫn trả một dòng false.
+Keep the `${user}` and `${password}` placeholders; the JDBC provider binds them. The regex uses
+`[$]` instead of a backslash so the Properties loader does not eat characters. The provider only
+checks whether a row comes back, so never change the query to `SELECT secret_hash = ...`, which
+returns a `false` row.
 
-- bcrypt cost mặc định 12, cho phép 10–15; benchmark theo tải xác thực trước production.
-  Secret chỉ nhận 32–72 byte ASCII không whitespace để tránh bcrypt truncation.
-- `pgcrypto` phải tại `public`; script từ chối namespace khác, không relocate extension dùng chung.
-- DDL/DML ngoài auth schema không bị sửa. Reader không được cấp quyền CREATE/DML/đọc metadata;
-  PostgreSQL có thể vẫn cấp TEMP qua PUBLIC. Đây không phải quyền ghi bảng ứng dụng.
-  Grants mới do DBA cấp về sau cần audit lại.
-- Preflight thấy PostgreSQL live đang dùng `trust` cho host authentication. Đặt password role
-  chưa đủ chứng minh mật khẩu DB được kiểm tra: DBA phải xử lý pg_hba riêng trước production.
-  Container integration dùng SCRAM, nhưng không tự đổi pg_hba của cluster.
-- DB query parameter/statement logging và audit cần cấu hình không lưu bound secret.
-  Tool không in credential, nhưng không thể thay DBA kiểm soát logging của PostgreSQL.
-- Dùng TLS cho PostgreSQL/Gateway/LDAP trên production. Dev không mã hóa chỉ dành cho pilot cô lập.
-- Chưa bật JDBC trên Gateway, chưa sửa LDAP bind, proxy ACL, Notebook hoặc trusted runners.
-  Task 0 còn gate baseline/source IP; Task 1 không bỏ qua các gate này.
+- bcrypt cost defaults to 12 (10–15 allowed); benchmark it against real login load before
+  production. Secrets must be 32–72 bytes of ASCII without whitespace, to avoid bcrypt truncation.
+- `pgcrypto` must be in `public`; the script refuses other schemas and does not move a shared
+  extension.
+- The reader gets no CREATE, DML or metadata access. PostgreSQL may still grant TEMP through
+  `PUBLIC`; that is not write access to application tables. Audit any grants added later.
+- Setting a role password does not prove passwords are checked if `pg_hba.conf` uses `trust`. Fix
+  `pg_hba.conf` before production.
+- Configure PostgreSQL statement and parameter logging so bound secrets are not stored.
+- Use TLS for PostgreSQL, the Gateway and LDAP in production.

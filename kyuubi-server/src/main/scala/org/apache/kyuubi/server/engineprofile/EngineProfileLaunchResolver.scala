@@ -224,7 +224,10 @@ class EngineProfileLaunchResolver(conf: KyuubiConf) {
 
   private def freeze(settings: Map[String, String]): Map[String, String] = {
     // A narrow allowlist: no Hadoop credentials, env values, Java options or tokens in JSON.
-    val selected = settings.filter { case (key, _) => FrozenKeys.contains(key) }
+    val useCeleborn = settings.get("spark.shuffle.manager").contains(CelebornShuffle)
+    val selected = settings.filter { case (key, _) =>
+      FrozenKeys.contains(key) && (useCeleborn || !CelebornLaunchKeys.contains(key))
+    }
     Seq("spark.plugins", "spark.sql.extensions").foreach { key =>
       if (selected.get(key).exists(value =>
           csv(value).exists(!_.matches("[A-Za-z_$][A-Za-z0-9_$.]*")))) {
@@ -244,7 +247,11 @@ class EngineProfileLaunchResolver(conf: KyuubiConf) {
 
   private def nativePreset(settings: Map[String, String], memory: String): Map[String, String] = {
     val shuffle = settings("spark.shuffle.manager")
-    if (!Set("sort", "org.apache.spark.shuffle.sort.SortShuffleManager", NativeShuffle)
+    if (!Set(
+        "sort",
+        "org.apache.spark.shuffle.sort.SortShuffleManager",
+        NativeShuffle,
+        CelebornShuffle)
         .contains(shuffle) || containsNative(settings("spark.sql.extensions")) ||
       csv(settings("spark.plugins")).exists(value =>
         containsNative(value) && value != NativePlugin)) {
@@ -260,7 +267,8 @@ class EngineProfileLaunchResolver(conf: KyuubiConf) {
       (settings(key).split(":").filter(_.nonEmpty).toSeq :+ BundleClassPath).distinct.mkString(":")
     settings ++ policy.overheadSettings(settings) ++ Map(
       "spark.plugins" -> (csv(settings("spark.plugins")) :+ NativePlugin).distinct.mkString(","),
-      "spark.shuffle.manager" -> NativeShuffle,
+      "spark.shuffle.manager" -> (if (shuffle == CelebornShuffle) NativeCelebornShuffle
+                                  else NativeShuffle),
       "spark.driver.extraClassPath" -> classpath("spark.driver.extraClassPath"),
       "spark.executor.extraClassPath" -> classpath("spark.executor.extraClassPath"),
       "spark.memory.offHeap.enabled" -> "true",
@@ -281,6 +289,8 @@ object EngineProfileLaunchResolver {
   val ExecutorImage = "spark.kubernetes.executor.container.image"
   val NativePlugin = "org.apache.gluten.GlutenPlugin"
   val NativeShuffle = "org.apache.spark.shuffle.sort.ColumnarShuffleManager"
+  val CelebornShuffle = "org.apache.spark.shuffle.celeborn.SparkShuffleManager"
+  val NativeCelebornShuffle = "org.apache.spark.shuffle.gluten.celeborn.CelebornShuffleManager"
   val BundleClassPath = "/opt/gluten/jars/*"
   // Operator-owned experiment only; these are never accepted as Profile resource overrides.
   // Forwarding a legacy key does not prove the packaged Gluten version consumes that key.
@@ -289,6 +299,7 @@ object EngineProfileLaunchResolver {
     "spark.gluten.sql.columnar.batchscan",
     "spark.gluten.sql.columnar.fallback.enabled",
     "spark.gluten.sql.columnar.fallback.reporter",
+    "spark.gluten.sql.columnar.shuffle.celeborn.fallback.enabled",
     "spark.gluten.sql.columnar.hashagg",
     "spark.gluten.sql.columnar.sort",
     "spark.gluten.sql.columnar.window",
@@ -362,8 +373,17 @@ object EngineProfileLaunchResolver {
     "spark.sql.extensions",
     "spark.driver.extraClassPath",
     "spark.executor.extraClassPath")
+  private val CelebornLaunchKeys = Set(
+    "spark.celeborn.master.endpoints",
+    "spark.celeborn.client.spark.shuffle.writer",
+    "spark.celeborn.client.push.replicate.enabled",
+    "spark.celeborn.client.spark.shuffle.fallback.policy",
+    "spark.shuffle.service.enabled",
+    "spark.serializer",
+    "spark.sql.adaptive.localShuffleReader.enabled")
   private[engineprofile] val FrozenKeys = EngineProfilePolicy.AllowedKeys ++
-    EmptyDefaults.keySet ++ NativeSelectors.keySet ++ SparkOptimizerTuningKeys ++ Set(
+    EmptyDefaults.keySet ++ NativeSelectors.keySet ++ SparkOptimizerTuningKeys ++
+    CelebornLaunchKeys ++ Set(
       "spark.master",
       "spark.submit.deployMode",
       "spark.kubernetes.namespace",
@@ -408,7 +428,6 @@ object EngineProfileLaunchResolver {
       normalizeTuning(config, NativeTuningKeys)
       val memory = snapshot.nativeMemoryPerExecutor.getOrElse("")
       val expected = Map(
-        "spark.shuffle.manager" -> NativeShuffle,
         "spark.memory.offHeap.enabled" -> "true",
         "spark.memory.offHeap.size" -> memory,
         "spark.gluten.enabled" -> "true",
@@ -435,6 +454,7 @@ object EngineProfileLaunchResolver {
         !snapshot.executorImageReference.exists(validImageReference) ||
         config.get(DriverImage) != snapshot.runtimeImageReference ||
         config.get(ExecutorImage) != snapshot.executorImageReference ||
+        !config.get("spark.shuffle.manager").exists(Set(NativeShuffle, NativeCelebornShuffle)) ||
         !config.get("spark.plugins").exists(csv(_).contains(NativePlugin)) ||
         !Seq("spark.driver.extraClassPath", "spark.executor.extraClassPath").forall(key =>
           config.get(key).exists(_.split(":").contains(BundleClassPath))) ||

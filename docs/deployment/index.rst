@@ -42,4 +42,5 @@ Engines
     engine_on_kubernetes
     engine_share_level
     engine_lifecycle
+    engine-profiles
     spark/index

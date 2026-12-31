@@ -75,3 +75,11 @@ kyuubi-server/src/main/antlr4/org/apache/kyuubi/sql/gen/
 # For draw.io
 .$*.bkp
 .$*.dtmp
+
+# Local plans
+docs/plans/remove-ui/
+
+# Personal agent settings
+CLAUDE.local.md
+.claude/settings.local.json
+.claude/worktrees/

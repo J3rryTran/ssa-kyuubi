@@ -1,5 +1,7 @@
 # Task: Investigate and Implement OIDC SSO Authentication for Apache Kyuubi
 
+> Status: **done**. Description document: `docs/security/oidc.md`.
+
 ## Background
 
 Apache Kyuubi 1.10.3 currently supports several authentication modes but does not provide native OpenID Connect (OIDC) Single Sign-On (SSO).

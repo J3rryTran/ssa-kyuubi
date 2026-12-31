@@ -1,212 +1,212 @@
-# Plan: (1) đồng bộ code `kyuubi-custom` → `ssa-kyuubi`, (2) gỡ Web UI của Kyuubi, (3) thêm thư viện S3/AWS vào image server
+# Plan: (1) sync code `kyuubi-custom` → `ssa-kyuubi`, (2) remove the Kyuubi Web UI, (3) add S3/AWS libraries to the server image
 
-Trạng thái: chưa thực hiện. Đối tượng thực thi: AI agent. Repo đích: `ssa-kyuubi` (branch `dev_redunce`).
-Repo nguồn chỉ để **đọc**: `/home/j3rrytran/Documents/trungtm_VT/kyuubi-custom` (branch `notebook`).
-Kiểm kê trong plan chụp ngày 2026-10-22; trước khi làm, agent chạy lại các lệnh `diff` ở mỗi mục.
+Status: **done** for all 3 parts (Part 3 through `kyuubi-assembly/pom.xml`, no `curl` in the Dockerfile; uses `hadoop-aws` 3.3.4 / `aws-java-sdk-bundle` 1.12.262 to match `hadoop.version`). Executed by: AI agent. Target repo: `ssa-kyuubi` (branch `dev_redunce`).
+Source repo is **read-only**: `/home/j3rrytran/Documents/trungtm_VT/kyuubi-custom` (branch `notebook`).
+The inventory in this plan was taken on 2026-10-22; before starting, the agent reruns the `diff` commands in each section.
 
-`.gitattributes`, `.gitignore`, `build/dist`, `pom.xml` đã được chủ dự án commit; agent **được sửa**
-các file này theo plan.
+`.gitattributes`, `.gitignore`, `build/dist`, `pom.xml` were already committed by the project owner; the agent **may edit**
+these files per the plan.
 
-Ba phần độc lập, làm theo thứ tự 1 → 2 → 3, mỗi phần một commit.
+Three independent parts, done in order 1 → 2 → 3, one commit per part.
 
 ---
 
-## Phần 1. Đồng bộ code từ `kyuubi-custom`
+## Part 1. Sync code from `kyuubi-custom`
 
-### 1.1 Nguyên tắc
+### 1.1 Principles
 
-`kyuubi-custom` là nguồn của image đang chạy production, nhưng `ssa-kyuubi` đã **cố ý** khác ở nhiều chỗ
-(gỡ notebook, thêm K8s utils, sửa build). Vì vậy **không copy cả thư mục**; copy theo danh sách dưới đây,
-file nào không có trong danh sách thì giữ `ssa-kyuubi`.
+`kyuubi-custom` is the source of the image running in production, but `ssa-kyuubi` is **intentionally** different in many places
+(notebook removed, K8s utils added, build changes). So **do not copy the whole directory**; copy by the list below.
+For any file not in the list, keep the `ssa-kyuubi` version.
 
-Hai repo **không có commit chung** nên không dùng `git merge`/`cherry-pick`; dùng `cp` từng file rồi
-`diff` kiểm.
+The two repos have **no common commit**, so do not use `git merge`/`cherry-pick`; use `cp` file by file, then
+check with `diff`.
 
-### 1.2 Danh sách COPY (nguồn → đích cùng đường dẫn)
+### 1.2 COPY list (source → target, same path)
 
-**C0 (làm trước tiên).** `.gitignore` đã được neo (`/dist/`, `/logs/`, `/metrics/`), nên 15 file nguồn
-trước đây bị nuốt giờ hiện là untracked. Agent chỉ kiểm (chủ dự án tự `git add`) các đường sau, `diff -r` với `kyuubi-custom`
-phải rỗng: `kyuubi-metrics/src/main/`, `kyuubi-metrics/src/test/scala/`,
+**C0 (do first).** `.gitignore` is now anchored (`/dist/`, `/logs/`, `/metrics/`), so 15 source files
+that used to be swallowed now show up as untracked. The agent only checks (the project owner runs `git add`) the paths below; `diff -r` with `kyuubi-custom`
+must be empty: `kyuubi-metrics/src/main/`, `kyuubi-metrics/src/test/scala/`,
 `kyuubi-hive-jdbc/src/main/java/org/apache/kyuubi/jdbc/hive/logs/`,
-`kyuubi-hive-beeline/src/main/java/org/apache/hive/beeline/logs/`. Riêng
-`kyuubi-server/src/main/resources/dist/` **không add** (Phần 2a xóa nó).
+`kyuubi-hive-beeline/src/main/java/org/apache/hive/beeline/logs/`. Only
+`kyuubi-server/src/main/resources/dist/` is **not added** (Part 2a deletes it).
 
-| # | File / thư mục | Nội dung khác | Ghi chú |
+| # | File / directory | What differs | Notes |
 |---|---|---|---|
-| C1 | `kyuubi-common/src/main/scala/org/apache/kyuubi/service/authentication/AuthMethods.scala` | thêm `OIDC` | **Bắt buộc**: sửa lỗi REST `Basic` nổ 500 trên `ssa` (`BasicAuthenticationHandler.scala:83` gọi `AuthMethods.withName("OIDC")`), và là tiền đề của plan Thrift binary |
-| C2 | `kyuubi-common/src/main/scala/org/apache/kyuubi/service/authentication/AuthenticationProviderFactory.scala` | 2 `case AuthMethods.OIDC` | Bắt buộc, đi cùng C1 |
-| C3 | `kyuubi-common/src/test/scala/org/apache/kyuubi/service/authentication/KyuubiAuthenticationFactorySuite.scala` | 2 dòng | |
-| C4 | `kyuubi-common/src/test/scala/org/apache/kyuubi/config/KyuubiConfSuite.scala` | 1 dòng | |
-| C5 | `extensions/server/kyuubi-oidc-auth/src/main/scala/org/apache/kyuubi/auth/oidc/*.scala` (2 file) + `src/test/.../JwtTokenAuthenticationProviderSuite.scala` | scaladoc + vị trí import | Chỉ tài liệu/mỹ thuật; copy để hai repo đồng nhất. `pom.xml` của module chỉ khác header license: **không** copy |
-| C6 | `kyuubi-hive-jdbc/src/main/java/org/apache/kyuubi/jdbc/hive/auth/oidc/` (cả thư mục, 15 file) + `src/test/.../auth/oidc/OidcClientTest.java` | javadoc, 1-18 dòng/file | Copy cả thư mục. Sau đó `diff -r` hai thư mục phải rỗng |
-| C7 | `kyuubi-hive-jdbc/src/main/java/org/apache/kyuubi/jdbc/hive/KyuubiConnection.java` | 11 dòng javadoc | |
-| C8 | `externals/kyuubi-spark-sql-engine/src/main/resources/python/execute_python.py` | **có khác hành vi**, xem 1.4 | Copy từ custom theo yêu cầu; đọc 1.4 trước |
-| C9 | `externals/kyuubi-spark-sql-engine/src/main/scala/org/apache/kyuubi/engine/spark/operation/ExecutePython.scala` | 5 dòng comment | |
-| C10 | `docs/requirements.txt` | chỉ có ở custom | Cho build docs |
-| C11 | `docs/Add Function/*.md` (4 file: `add_oicd.md`, `comment.md`, `OIDC_SSO_DEPLOYMENT.md`, `OIDC_SSO_FEASIBILITY_AND_DESIGN.md`) | chỉ có ở custom | Tài liệu thiết kế OIDC; copy vào `docs/plans/oidc/` (không giữ tên thư mục có dấu cách). Thêm `<exclude>docs/plans/**/*.md</exclude>` đã có sẵn trong RAT nên không cần sửa `pom.xml` |
+| C1 | `kyuubi-common/src/main/scala/org/apache/kyuubi/service/authentication/AuthMethods.scala` | adds `OIDC` | **Required**: fixes REST `Basic` failing with 500 on `ssa` (`BasicAuthenticationHandler.scala:83` calls `AuthMethods.withName("OIDC")`), and is a prerequisite of the Thrift binary plan |
+| C2 | `kyuubi-common/src/main/scala/org/apache/kyuubi/service/authentication/AuthenticationProviderFactory.scala` | 2 `case AuthMethods.OIDC` | Required, goes with C1 |
+| C3 | `kyuubi-common/src/test/scala/org/apache/kyuubi/service/authentication/KyuubiAuthenticationFactorySuite.scala` | 2 lines | |
+| C4 | `kyuubi-common/src/test/scala/org/apache/kyuubi/config/KyuubiConfSuite.scala` | 1 line | |
+| C5 | `extensions/server/kyuubi-oidc-auth/src/main/scala/org/apache/kyuubi/auth/oidc/*.scala` (2 files) + `src/test/.../JwtTokenAuthenticationProviderSuite.scala` | scaladoc + import position | Docs/cosmetic only; copy so the two repos match. The module `pom.xml` only differs in the license header: do **not** copy |
+| C6 | `kyuubi-hive-jdbc/src/main/java/org/apache/kyuubi/jdbc/hive/auth/oidc/` (whole directory, 15 files) + `src/test/.../auth/oidc/OidcClientTest.java` | javadoc, 1-18 lines/file | Copy the whole directory. After that, `diff -r` of the two directories must be empty |
+| C7 | `kyuubi-hive-jdbc/src/main/java/org/apache/kyuubi/jdbc/hive/KyuubiConnection.java` | 11 lines of javadoc | |
+| C8 | `externals/kyuubi-spark-sql-engine/src/main/resources/python/execute_python.py` | **behavior differs**, see 1.4 | Copy from custom as requested; read 1.4 first |
+| C9 | `externals/kyuubi-spark-sql-engine/src/main/scala/org/apache/kyuubi/engine/spark/operation/ExecutePython.scala` | 5 lines of comments | |
+| C10 | `docs/requirements.txt` | only in custom | For building docs |
+| C11 | `docs/Add Function/*.md` (4 files: `add_oicd.md`, `comment.md`, `OIDC_SSO_DEPLOYMENT.md`, `OIDC_SSO_FEASIBILITY_AND_DESIGN.md`) | only in custom | OIDC design docs; copy into `docs/plans/oidc/` (do not keep the directory name with a space). `<exclude>docs/plans/**/*.md</exclude>` is already in RAT, so `pom.xml` does not need changes |
 
-### 1.3 Danh sách MERGE tay (không copy đè)
+### 1.3 Manual MERGE list (do not overwrite)
 
-| # | File | Lấy từ custom | Giữ của ssa |
+| # | File | Take from custom | Keep from ssa |
 |---|---|---|---|
-| M1 | `.rat-excludes` | 3 khối comment + entry `dist/**`, docker context, build scripts (dòng 36-37, 61, 64, 66 bên custom) | 5 entry `kyuubi-oidc-auth/**`, `RangerServiceProfile*`, `jdbc/hive/auth/oidc/**` (dòng 64-68 bên ssa). Kết quả = hợp của hai |
-| M2 | `pom.xml` | property `<maven.project.sourceRoots.warningsDisabled>true</...>` (dòng 119-124 bên custom) | mọi thứ còn lại: spotless `<excludes>` cho oidc, `docs/security/**` trong RAT. **Không** lấy `docs/Add Function/**` vì C11 đổi thư mục |
+| M1 | `.rat-excludes` | 3 comment blocks + entries `dist/**`, docker context, build scripts (lines 36-37, 61, 64, 66 on the custom side) | 5 entries `kyuubi-oidc-auth/**`, `RangerServiceProfile*`, `jdbc/hive/auth/oidc/**` (lines 64-68 on the ssa side). Result = union of both |
+| M2 | `pom.xml` | property `<maven.project.sourceRoots.warningsDisabled>true</...>` (lines 119-124 on the custom side) | everything else: spotless `<excludes>` for oidc, `docs/security/**` in RAT. Do **not** take `docs/Add Function/**` because C11 changes the directory |
 
-### 1.4 `execute_python.py`: khác biệt hành vi phải biết trước khi copy
+### 1.4 `execute_python.py`: behavior differences to know before copying
 
-| Hành vi | custom (sẽ copy) | ssa (hiện tại) |
+| Behavior | custom (will be copied) | ssa (current) |
 |---|---|---|
-| `%pip list` | **không hỗ trợ**, chỉ `%pip install` | hỗ trợ |
-| `kyuubi-session-pip` trên `sys.path` | tự xử lý ở chỗ khác ("already imported, no need to patch sys.path") | chèn tường minh sau `_pip_target_dir` |
-| Thứ tự import `kyuubi_util` / `ast.Module` | sau khi chuẩn bị `sys.path` | đầu file |
+| `%pip list` | **not supported**, only `%pip install` | supported |
+| `kyuubi-session-pip` on `sys.path` | handled elsewhere ("already imported, no need to patch sys.path") | inserted explicitly after `_pip_target_dir` |
+| Import order of `kyuubi_util` / `ast.Module` | after `sys.path` is prepared | top of file |
 
-Vì image engine production chạy bản custom, copy custom là đưa `ssa` về đúng hành vi đang chạy. Hệ quả duy
-nhất người dùng thấy: `%pip list` không còn. Ghi dòng này vào commit message. Sau khi copy chạy
+Because the production engine image runs the custom version, copying custom brings `ssa` back to the behavior that is running now. The only
+effect users see: `%pip list` is gone. Write this line in the commit message. After copying, run
 `PySparkTests` (`build/mvn -pl externals/kyuubi-spark-sql-engine test -DwildcardSuites=org.apache.kyuubi.engine.spark.PySparkTests`
-hoặc suite tương đương trong `kyuubi-server`).
+or the equivalent suite in `kyuubi-server`).
 
-### 1.5 Danh sách GIỮ `ssa` (tuyệt đối không copy từ custom)
+### 1.5 KEEP `ssa` list (never copy from custom)
 
 `docker/Dockerfile`, `docker/python-for-notebook/Dockerfile.spark-py310`, `bin/build-spark-image.sh`,
-`bin/docker-image-tool.sh` (ssa chỉ khác comment), `build/dist`, `charts/kyuubi/values.yaml` (ssa có
-RBAC đầy đủ hơn), `.gitignore`, `.gitattributes`, `AGENTS.md`, `README.md`,
-`kyuubi-common/.../KyuubiConf.scala` (ssa có `ENGINE_FORCE_EXIT_ON_STOP`),
-`kyuubi-server/.../util/KubernetesUtils.scala` (ssa có in-cluster namespace/SA),
-`kyuubi-server/.../engine/spark/SparkProcessBuilder.scala`, toàn bộ `kyuubi-server/src/main/scala/.../server/api/**`,
+`bin/docker-image-tool.sh` (ssa only differs in comments), `build/dist`, `charts/kyuubi/values.yaml` (ssa has
+fuller RBAC), `.gitignore`, `.gitattributes`, `AGENTS.md`, `README.md`,
+`kyuubi-common/.../KyuubiConf.scala` (ssa has `ENGINE_FORCE_EXIT_ON_STOP`),
+`kyuubi-server/.../util/KubernetesUtils.scala` (ssa has in-cluster namespace/SA),
+`kyuubi-server/.../engine/spark/SparkProcessBuilder.scala`, all of `kyuubi-server/src/main/scala/.../server/api/**`,
 `http/authentication/AuthenticationFilter.scala`, `KyuubiRestFrontendService.scala`,
-`src/test/.../AllKyuubiConfiguration.scala`, `docs/configuration/settings.md` (file sinh, sinh lại bằng
-`dev/gen/gen_all_config_docs.sh` sau khi xong), `docs/security/index.rst`.
+`src/test/.../AllKyuubiConfiguration.scala`, `docs/configuration/settings.md` (generated file, regenerate with
+`dev/gen/gen_all_config_docs.sh` when done), `docs/security/index.rst`.
 
-**Không copy** bất cứ gì có "notebook" hoặc "editor" trong đường dẫn, và không copy `kyuubi-server/web-ui`
-(Phần 2 gỡ nó).
+**Do not copy** anything with "notebook" or "editor" in the path, and do not copy `kyuubi-server/web-ui`
+(Part 2 removes it).
 
-### 1.6 Kiểm sau Phần 1
+### 1.6 Checks after Part 1
 
 ```bash
-for f in <C1..C9>; do diff kyuubi-custom/$f ssa-kyuubi/$f; done        # rỗng
-diff -r kyuubi-custom/kyuubi-hive-jdbc/src/main/java/org/apache/kyuubi/jdbc/hive/auth/oidc ssa-kyuubi/...  # rỗng
-build/mvn -pl kyuubi-common,kyuubi-hive-jdbc,extensions/server/kyuubi-oidc-auth -am test   # xanh
-grep -rn "notebook" --include=*.scala --include=*.java --include=*.py kyuubi-server/src kyuubi-hive-jdbc/src | grep -vi "PySparkTests\|python magic"   # rỗng
+for f in <C1..C9>; do diff kyuubi-custom/$f ssa-kyuubi/$f; done        # empty
+diff -r kyuubi-custom/kyuubi-hive-jdbc/src/main/java/org/apache/kyuubi/jdbc/hive/auth/oidc ssa-kyuubi/...  # empty
+build/mvn -pl kyuubi-common,kyuubi-hive-jdbc,extensions/server/kyuubi-oidc-auth -am test   # green
+grep -rn "notebook" --include=*.scala --include=*.java --include=*.py kyuubi-server/src kyuubi-hive-jdbc/src | grep -vi "PySparkTests\|python magic"   # empty
 ```
 
 ---
 
-## Phần 2. Gỡ Web UI của Kyuubi
+## Part 2. Remove the Kyuubi Web UI
 
-### 2.1 Phạm vi
+### 2.1 Scope
 
-Gỡ **giao diện web** (SPA Vue dưới `kyuubi-server/web-ui`) và mọi thứ chỉ tồn tại để phục vụ nó. **Giữ**
-REST API `/api/v1/**`, Swagger (`/api/v1/openapi`), Thrift. Không copy code hay bước build web-ui từ
+Remove the **web interface** (the Vue SPA under `kyuubi-server/web-ui`) and everything that exists only to serve it. **Keep**
+the REST API `/api/v1/**`, Swagger (`/api/v1/openapi`), Thrift. Do not copy code or web-ui build steps from
 `kyuubi-custom`.
 
-BFF OIDC là **backend REST**, không phải frontend: **giữ lại** toàn bộ. Phần 2b chỉ sửa những chỗ BFF đang trỏ vào Web UI đã bị gỡ.
+The OIDC BFF is a **REST backend**, not a frontend: **keep** all of it. Part 2b only fixes the places where the BFF points to the removed Web UI.
 
-### 2.2 Việc 2a: gỡ UI (làm ngay)
+### 2.2 Task 2a: remove the UI (do now)
 
-| # | Ở đâu | Làm gì |
+| # | Where | What to do |
 |---|---|---|
-| U1 | `kyuubi-server/web-ui/` | Xóa cả thư mục bằng `rm -rf` (không dùng `git rm`; chủ dự án tự stage) |
-| U2 | `kyuubi-server/pom.xml:450-490` | Xóa plugin `frontend-maven-plugin` (3 execution dùng `${webui.skip}`) |
-| U3 | `pom.xml:2198-2203` profile `web-ui`, property `webui.skip` (tìm `grep -n webui.skip pom.xml`), `node.version`/`pnpm.version` (dòng 226-227) nếu không còn ai dùng | Xóa |
-| U4 | `build/dist` | Xóa `ENABLE_WEBUI`, cờ `--web-ui` (dòng 34, 47, 52, 72-73), `-Pweb-ui` (214-215), `mkdir web-ui` (278), copy dist (369-371). Số dòng có thể đã lệch sau commit mới nhất, tìm bằng `grep -n -i webui build/dist` |
-| U5 | `docker/Dockerfile:57` | Xóa `COPY web-ui ${KYUUBI_HOME}/web-ui` |
-| U6 | `kyuubi-server/.../KyuubiRestFrontendService.scala` | Xóa `proxyHandler` + `getEngineUIProxyHandler` (dòng 126-127), khối `if (conf.get(FRONTEND_REST_UI_ENABLED)) installWebUI()` (128-130), hàm `installWebUI` (132-~150), import `FRONTEND_REST_UI_ENABLED`, `JettyUtils`, `ErrorPageErrorHandler` nếu không còn dùng |
-| U7 | `kyuubi-server/.../api/v1/ApiRootResource.scala` | Xóa `getEngineUIProxyHandler`; xóa file `server/api/EngineUIProxyServlet.scala`; xóa các conf `FRONTEND_REST_PROXY_JETTY_CLIENT_*` khỏi `KyuubiConf` (dòng 605-650) **chỉ khi** `grep` không còn chỗ dùng |
-| U8 | `kyuubi-server/src/main/resources/dist/index.html` | Xóa (placeholder cho static handler `"dist"`). **Giữ** rule `/dist/` trong `.gitignore` (nó chặn output của `build/dist` ở gốc repo, không liên quan file này) |
-| U9 | `kyuubi-common/.../KyuubiConf.scala` `FRONTEND_REST_UI_ENABLED` (dòng 667) | Giữ entry, thêm vào danh sách `deprecatedConfigs` với thông điệp "Web UI has been removed; this key has no effect". Không xóa để config cũ không gây lỗi |
-| U10 | `.rat-excludes:50-51` (`**/web-ui/dist/**`, `**/web-ui/coverage/**`) | Xóa |
-| U11 | `AGENTS.md` mục "### Web UI" (và câu nhắc BFF/`KYUUBI_SESSION` nếu làm 2b); `README.md` cờ `--web-ui` trong lệnh `build/dist` | Cập nhật |
-| U12 | `kyuubi-server/src/test/scala/org/apache/kyuubi/server/ui/JettyUtilsSuite.scala` | Giữ nếu chỉ test `JettyUtils` chung; sửa phần test static `/ui` nếu có |
-| U13 | `dev/reformat`, `.gitattributes`, `.dockerignore` | `grep -n web-ui` → hiện không có gì; xác nhận lại |
+| U1 | `kyuubi-server/web-ui/` | Delete the whole directory with `rm -rf` (do not use `git rm`; the project owner stages it) |
+| U2 | `kyuubi-server/pom.xml:450-490` | Delete the `frontend-maven-plugin` plugin (3 executions that use `${webui.skip}`) |
+| U3 | `pom.xml:2198-2203` profile `web-ui`, property `webui.skip` (find with `grep -n webui.skip pom.xml`), `node.version`/`pnpm.version` (lines 226-227) if nothing else uses them | Delete |
+| U4 | `build/dist` | Delete `ENABLE_WEBUI`, the `--web-ui` flag (lines 34, 47, 52, 72-73), `-Pweb-ui` (214-215), `mkdir web-ui` (278), the dist copy (369-371). Line numbers may have shifted after the latest commit; find them with `grep -n -i webui build/dist` |
+| U5 | `docker/Dockerfile:57` | Delete `COPY web-ui ${KYUUBI_HOME}/web-ui` |
+| U6 | `kyuubi-server/.../KyuubiRestFrontendService.scala` | Delete `proxyHandler` + `getEngineUIProxyHandler` (lines 126-127), the block `if (conf.get(FRONTEND_REST_UI_ENABLED)) installWebUI()` (128-130), the function `installWebUI` (132-~150), and the imports `FRONTEND_REST_UI_ENABLED`, `JettyUtils`, `ErrorPageErrorHandler` if no longer used |
+| U7 | `kyuubi-server/.../api/v1/ApiRootResource.scala` | Delete `getEngineUIProxyHandler`; delete the file `server/api/EngineUIProxyServlet.scala`; delete the `FRONTEND_REST_PROXY_JETTY_CLIENT_*` confs from `KyuubiConf` (lines 605-650) **only if** `grep` finds no more usages |
+| U8 | `kyuubi-server/src/main/resources/dist/index.html` | Delete (placeholder for the `"dist"` static handler). **Keep** the `/dist/` rule in `.gitignore` (it blocks the `build/dist` output at the repo root, not related to this file) |
+| U9 | `kyuubi-common/.../KyuubiConf.scala` `FRONTEND_REST_UI_ENABLED` (line 667) | Keep the entry, add it to the `deprecatedConfigs` list with the message "Web UI has been removed; this key has no effect". Do not delete it, so old configs do not cause errors |
+| U10 | `.rat-excludes:50-51` (`**/web-ui/dist/**`, `**/web-ui/coverage/**`) | Delete |
+| U11 | `AGENTS.md` section "### Web UI" (and the sentence about BFF/`KYUUBI_SESSION` if doing 2b); `README.md` the `--web-ui` flag in the `build/dist` command | Update |
+| U12 | `kyuubi-server/src/test/scala/org/apache/kyuubi/server/ui/JettyUtilsSuite.scala` | Keep if it only tests generic `JettyUtils`; fix the static `/ui` test part if any |
+| U13 | `dev/reformat`, `.gitattributes`, `.dockerignore` | `grep -n web-ui` → currently nothing; confirm again |
 
-Kiểm 2a:
+Check 2a:
 
 ```bash
-grep -rn "web-ui\|/ui\b\|installWebUI\|EngineUIProxy\|FRONTEND_REST_UI_ENABLED" --include=*.scala --include=*.xml --include=Dockerfile* --include=*.sh . | grep -v "deprecatedConfigs\|docs/plans"   # rỗng
-build/mvn -pl kyuubi-server -am -DskipTests package      # xanh, không còn bước pnpm
-./build/dist --tgz --spark-provided --flink-provided --hive-provided -Dspark.version=3.5.5 -Dhive.version=3.1.3   # không còn --web-ui
-# container từ image mới:
-curl -s localhost:10099/            # 404 (không còn redirect /ui)
-curl -s localhost:10099/api/v1/ping # pong (sau khi auth)
-curl -s localhost:10099/api/v1/openapi | head -c 100   # swagger còn
+grep -rn "web-ui\|/ui\b\|installWebUI\|EngineUIProxy\|FRONTEND_REST_UI_ENABLED" --include=*.scala --include=*.xml --include=Dockerfile* --include=*.sh . | grep -v "deprecatedConfigs\|docs/plans"   # empty
+build/mvn -pl kyuubi-server -am -DskipTests package      # green, no more pnpm step
+./build/dist --tgz --spark-provided --flink-provided --hive-provided -Dspark.version=3.5.5 -Dhive.version=3.1.3   # no more --web-ui
+# container from the new image:
+curl -s localhost:10099/            # 404 (no more /ui redirect)
+curl -s localhost:10099/api/v1/ping # pong (after auth)
+curl -s localhost:10099/api/v1/openapi | head -c 100   # swagger still there
 ```
 
-### 2.3 Việc 2b: giữ BFF OIDC ở backend REST, gỡ phụ thuộc vào Web UI
+### 2.3 Task 2b: keep the OIDC BFF in the REST backend, remove its dependency on the Web UI
 
-**Giữ nguyên, không xóa**:
+**Keep as is, do not delete**:
 
-- REST endpoint `GET /api/v1/authentication/config`, `GET /api/v1/authentication/login`,
+- REST endpoints `GET /api/v1/authentication/config`, `GET /api/v1/authentication/login`,
   `GET /api/v1/authentication/callback`, `POST /api/v1/authentication/logout`.
 - Package `kyuubi-server/.../server/http/authentication/oidc/` (`OidcBffService`, `OidcSessionStore`,
-  `TokenEndpointClient`, `OidcBffUtils`, `OidcBffConf`) và 3 suite test của nó.
-- Nhánh cookie `KYUUBI_SESSION` trong `AuthenticationFilter`. Lý do: cookie chỉ là khóa trỏ tới phiên
-  phía server; phiên đó giữ token Keycloak và refresh qua Keycloak. Bỏ nhánh này thì đăng nhập BFF
-  không còn tác dụng. `AuthenticationFilter` cũng được `ThriftHttpServlet` dùng, nên **không sửa** gì
-  trong filter ở plan này.
-- Client Keycloak `kyuubi` (confidential) và redirect URI
-  `http://<IP>:<port REST>/api/v1/authentication/callback`: **giữ**, vẫn là IP:port của REST.
+  `TokenEndpointClient`, `OidcBffUtils`, `OidcBffConf`) and its 3 test suites.
+- The `KYUUBI_SESSION` cookie branch in `AuthenticationFilter`. Reason: the cookie is only a key that points to a
+  server-side session; that session holds the Keycloak token and refreshes through Keycloak. Without this branch, BFF login
+  no longer works. `AuthenticationFilter` is also used by `ThriftHttpServlet`, so **do not change** anything
+  in the filter in this plan.
+- The Keycloak client `kyuubi` (confidential) and the redirect URI
+  `http://<IP>:<port REST>/api/v1/authentication/callback`: **keep**, it is still the REST IP:port.
 
-**Phải sửa** (vì đang trỏ vào `/ui` đã bị gỡ ở 2a, để lại sẽ đưa người dùng tới 404):
+**Must fix** (because they point to `/ui`, which was removed in 2a; if left, users are sent to a 404):
 
-| # | Ở đâu | Hiện tại | Sửa thành |
+| # | Where | Current | Change to |
 |---|---|---|---|
-| B1 | `OidcBffUtils.scala:34` `DEFAULT_REDIRECT_PATH` | `"/ui/overview"` | đọc từ key mới `kyuubi.authentication.oidc.post.login.redirect` (đọc raw bằng `conf.getOption`, theo nguyên tắc fork); không đặt thì trả về `/api/v1/authentication/config` để client thấy `authenticated=true` |
-| B2 | `ApiRootResource.scala:157` `postLogoutRedirect` | `${origin}/ui` | key mới `kyuubi.authentication.oidc.post.logout.redirect`; không đặt thì `${origin}/api/v1/authentication/config` |
-| B3 | `OidcBffUtils.sanitizeRedirectPath` | chỉ nhận đường dẫn cục bộ | giữ nguyên quy tắc; B1/B2 là đường dẫn cục bộ hoặc URL đã khai trong config (không lấy từ query) |
-| B4 | `authenticationConfig` | trả issuer, clientId, scope, flow, authenticated, username | **thêm** `thrift: { host, port }` (từ `kyuubi.frontend.advertised.host` hoặc host bind, và `kyuubi.frontend.thrift.binary.bind.port`) để client biết nối Thrift binary ở đâu. Không đổi trường cũ |
-| B5 | Test | | cập nhật suite có assert `/ui`; thêm case cho B1/B2 có và không có key |
-| B6 | `docs/security/oidc.md` | | ghi hai key mới và việc Web UI đã gỡ |
+| B1 | `OidcBffUtils.scala:34` `DEFAULT_REDIRECT_PATH` | `"/ui/overview"` | read from the new key `kyuubi.authentication.oidc.post.login.redirect` (read raw with `conf.getOption`, per the fork principle); if not set, return `/api/v1/authentication/config` so the client sees `authenticated=true` |
+| B2 | `ApiRootResource.scala:157` `postLogoutRedirect` | `${origin}/ui` | new key `kyuubi.authentication.oidc.post.logout.redirect`; if not set, `${origin}/api/v1/authentication/config` |
+| B3 | `OidcBffUtils.sanitizeRedirectPath` | only accepts local paths | keep the rule; B1/B2 are local paths or URLs declared in config (not taken from the query) |
+| B4 | `authenticationConfig` | returns issuer, clientId, scope, flow, authenticated, username | **add** `thrift: { host, port }` (from `kyuubi.frontend.advertised.host` or the bind host, and `kyuubi.frontend.thrift.binary.bind.port`) so the client knows where to connect for Thrift binary. Do not change old fields |
+| B5 | Tests | | update suites that assert `/ui`; add cases for B1/B2 with and without the key |
+| B6 | `docs/security/oidc.md` | | document the two new keys and that the Web UI was removed |
 
-**Quan hệ với Thrift binary**: BFF không cấp token cho client (token nằm phía server, client chỉ có
-cookie), còn Thrift binary cần client cầm token làm `password` (`thrift-binary-oidc.md`). Hai đường độc
-lập: BFF phục vụ client HTTP cùng origin với REST; Thrift binary dùng token lấy thẳng từ Keycloak
-(`client_credentials` cho dbt, hoặc PKCE qua một client public nếu sau này có client tương tác cần
-Thrift). Plan này không thêm client public.
+**Relation to Thrift binary**: the BFF does not give a token to the client (the token stays on the server side, the client only has
+the cookie), while Thrift binary needs the client to hold the token as `password` (`thrift-binary-oidc.md`). The two paths are
+independent: the BFF serves HTTP clients on the same origin as REST; Thrift binary uses a token taken directly from Keycloak
+(`client_credentials` for dbt, or PKCE through a public client if later there is an interactive client that needs
+Thrift). This plan does not add a public client.
 
-Kiểm 2b:
+Check 2b:
 
 ```bash
-curl -s <rest>/api/v1/authentication/config | jq .   # có thrift.port, không có secret
-# Đăng nhập qua trình duyệt: <rest>/api/v1/authentication/login -> Keycloak -> callback
-#   -> kết thúc ở URL của B1 (không phải /ui), cookie KYUUBI_SESSION được đặt
-curl -s -b "KYUUBI_SESSION=<cookie>" <rest>/api/v1/sessions   # 200 bằng cookie
-grep -rn '"/ui' --include=*.scala kyuubi-server/src/main      # rỗng
+curl -s <rest>/api/v1/authentication/config | jq .   # has thrift.port, no secret
+# Log in through the browser: <rest>/api/v1/authentication/login -> Keycloak -> callback
+#   -> ends at the B1 URL (not /ui), cookie KYUUBI_SESSION is set
+curl -s -b "KYUUBI_SESSION=<cookie>" <rest>/api/v1/sessions   # 200 with cookie
+grep -rn '"/ui' --include=*.scala kyuubi-server/src/main      # empty
 ```
 
-R1–R3 và R5 của `thrift-binary-oidc.md` vẫn đạt. R4 đổi thành: đăng nhập BFF xong gọi REST bằng cookie
-thành công (Web UI không còn để kiểm).
+R1–R3 and R5 of `thrift-binary-oidc.md` still pass. R4 changes to: after BFF login, calling REST with the cookie
+succeeds (the Web UI is no longer there to check).
 
 ---
 
-## Phần 3. Thư viện S3/AWS cho image **Kyuubi server**
+## Part 3. S3/AWS libraries for the **Kyuubi server** image
 
-### 3.1 Hiện trạng và lý do
+### 3.1 Current state and reason
 
-- Image **Spark** (`Dockerfile.spark-py310`, tên mới sau cập nhật Python ngày 2026-11-19) đã tải `hadoop-aws-3.3.4`, `aws-java-sdk-bundle-1.12.262`,
-  `iceberg-aws-bundle-1.10.0` → engine đọc/ghi S3 bình thường. **Không thiếu ở đây.**
-- Image **Kyuubi server** (`docker/Dockerfile`) chỉ tải `mysql-connector-j`. Classpath của JVM server
-  (`/opt/kyuubi/jars`) không có `hadoop-aws`, nên bất kỳ thao tác `s3a://` nào **do chính server** làm
-  (upload resource của batch API `kyuubi.batch.resource.upload.path`, main resource engine đặt trên S3,
-  store nào sau này đọc S3 bằng `KyuubiServer.getHadoopConf`) đều lỗi `ClassNotFoundException:
-  org.apache.hadoop.fs.s3a.S3AFileSystem`. Spark trong `/opt/spark` (mount từ initContainer) không giúp
-  được vì server không nạp jar của Spark vào classpath của mình.
-- Chart production đã truyền `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`/`AWS_ENDPOINT_URL*` cho
-  container server (`product-implement.md`), tức có ý định cho server chạm S3.
+- The **Spark** image (`Dockerfile.spark-py310`, the new name after the Python update on 2026-11-19) already downloads `hadoop-aws-3.3.4`, `aws-java-sdk-bundle-1.12.262`,
+  `iceberg-aws-bundle-1.10.0` → the engine reads/writes S3 normally. **Nothing is missing here.**
+- The **Kyuubi server** image (`docker/Dockerfile`) only downloads `mysql-connector-j`. The server JVM classpath
+  (`/opt/kyuubi/jars`) has no `hadoop-aws`, so any `s3a://` operation **done by the server itself**
+  (resource upload of the batch API `kyuubi.batch.resource.upload.path`, engine main resource on S3,
+  any future store that reads S3 with `KyuubiServer.getHadoopConf`) fails with `ClassNotFoundException:
+  org.apache.hadoop.fs.s3a.S3AFileSystem`. Spark in `/opt/spark` (mounted from an initContainer) does not help
+  because the server does not load Spark jars into its own classpath.
+- The production chart already passes `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`/`AWS_ENDPOINT_URL*` to the
+  server container (`product-implement.md`), which means the server is meant to touch S3.
 
-### 3.2 Phiên bản phải khớp **Hadoop của server**, không phải của Spark
+### 3.2 The version must match the **server's Hadoop**, not Spark's
 
-Server phụ thuộc `hadoop-client-api/runtime` **3.3.6** (`pom.xml:159`), còn Spark image dùng Hadoop
-3.3.4. `hadoop-aws` phải cùng version với `hadoop-client-runtime` trên classpath, nếu không lỗi
-`NoSuchMethodError` lúc chạy.
+The server depends on `hadoop-client-api/runtime` **3.3.6** (`pom.xml:159`), while the Spark image uses Hadoop
+3.3.4. `hadoop-aws` must have the same version as `hadoop-client-runtime` on the classpath, otherwise there is a
+`NoSuchMethodError` at runtime.
 
-| Jar | Version | Lý do |
+| Jar | Version | Reason |
 |---|---|---|
-| `org.apache.hadoop:hadoop-aws` | **3.3.6** | = `hadoop.version` của server |
-| `com.amazonaws:aws-java-sdk-bundle` | **1.12.367** | version Hadoop 3.3.6 pin trong POM của `hadoop-aws` 3.3.6 (kiểm lại bằng `mvn dependency:tree` trước khi chốt) |
+| `org.apache.hadoop:hadoop-aws` | **3.3.6** | = the server's `hadoop.version` |
+| `com.amazonaws:aws-java-sdk-bundle` | **1.12.367** | the version Hadoop 3.3.6 pins in the POM of `hadoop-aws` 3.3.6 (check again with `mvn dependency:tree` before finalizing) |
 
-Không thêm `iceberg-aws-bundle`: server không chạy Iceberg.
+Do not add `iceberg-aws-bundle`: the server does not run Iceberg.
 
-### 3.3 Cách làm: thêm vào `docker/Dockerfile`, ngay sau khối `mysql-connector-j`
+### 3.3 How: add to `docker/Dockerfile`, right after the `mysql-connector-j` block
 
 ```dockerfile
 ARG MAVEN_MIRROR=https://repo1.maven.org/maven2
@@ -221,39 +221,39 @@ RUN if [ "${INCLUDE_AWS}" = "true" ]; then \
     fi
 ```
 
-- `MAVEN_MIRROR` để trỏ sang Nexus nội bộ (môi trường đang dùng Nexus cho pip; Maven Central có thể bị
-  chặn). Truyền qua `docker-image-tool.sh -b MAVEN_MIRROR=http://<nexus>/repository/maven-public`.
-- `INCLUDE_AWS=false` cho image không cần S3.
-- Thêm `sha256sum -c` cho hai jar (lấy checksum từ Maven Central `.sha256`) để build không âm thầm nhận
-  jar hỏng.
-- `README.md`: thêm hai build-arg vào ví dụ lệnh build.
+- `MAVEN_MIRROR` is for pointing to an internal Nexus (the environment uses Nexus for pip; Maven Central may be
+  blocked). Pass it through `docker-image-tool.sh -b MAVEN_MIRROR=http://<nexus>/repository/maven-public`.
+- `INCLUDE_AWS=false` for images that do not need S3.
+- Add `sha256sum -c` for the two jars (take the checksum from Maven Central `.sha256`) so the build does not silently accept
+  a broken jar.
+- `README.md`: add the two build-args to the build command example.
 
-Phương án thay thế (không chọn): thêm dependency `hadoop-aws` vào `kyuubi-server/pom.xml` qua profile.
-Không chọn vì làm `build/dist` nặng thêm ~280 MB cho mọi người dùng dist, và image server là nơi duy nhất cần nó.
+Alternative (not chosen): add the `hadoop-aws` dependency to `kyuubi-server/pom.xml` through a profile.
+Not chosen because it makes `build/dist` ~280 MB heavier for every dist user, and the server image is the only place that needs it.
 
-### 3.4 Kiểm
+### 3.4 Checks
 
 ```bash
 docker run --rm <image> ls /opt/kyuubi/jars | grep -E "hadoop-aws|aws-java-sdk-bundle"
 docker run --rm <image> bash -c 'java -cp "/opt/kyuubi/jars/*" org.apache.hadoop.fs.s3a.S3AFileSystem 2>&1 | head -1'
-#   kỳ vọng: không phải ClassNotFoundException (lỗi "no main method" là chấp nhận được)
-# Trên cụm thử nghiệm: bật kyuubi.batch.resource.upload.path=s3a://<bucket>/kyuubi-upload,
-# POST /api/v1/batches với resource upload → object xuất hiện trong bucket.
+#   expected: not ClassNotFoundException (a "no main method" error is acceptable)
+# On a test cluster: enable kyuubi.batch.resource.upload.path=s3a://<bucket>/kyuubi-upload,
+# POST /api/v1/batches with a resource upload → the object appears in the bucket.
 ```
 
 ---
 
-## Thứ tự và tiêu chí xong
+## Order and done criteria
 
-| Bước | Việc | Xong khi |
+| Step | Task | Done when |
 |---|---|---|
-| 1 | Phần 1 (C0–C11, M1, M2) | 1.6 đạt; message đề xuất "Sync OIDC core/jdbc/engine sources from kyuubi-custom" |
-| 2 | Phần 2a (U1–U13) | 2.2 kiểm đạt; message đề xuất "Remove Kyuubi Web UI" |
-| 3 | Phần 2b | 2.3 kiểm đạt; message đề xuất "Point OIDC BFF redirects away from removed Web UI" |
-| 4 | Phần 3 | 3.4 đạt; message đề xuất "Add hadoop-aws to server image" |
-| 5 | `dev/gen/gen_all_config_docs.sh` sinh lại `settings.md`; `dev/reformat` | không còn diff lạ |
+| 1 | Part 1 (C0–C11, M1, M2) | 1.6 passes; suggested message "Sync OIDC core/jdbc/engine sources from kyuubi-custom" |
+| 2 | Part 2a (U1–U13) | check 2.2 passes; suggested message "Remove Kyuubi Web UI" |
+| 3 | Part 2b | check 2.3 passes; suggested message "Point OIDC BFF redirects away from removed Web UI" |
+| 4 | Part 3 | 3.4 passes; suggested message "Add hadoop-aws to server image" |
+| 5 | `dev/gen/gen_all_config_docs.sh` regenerates `settings.md`; `dev/reformat` | no unexpected diff left |
 
-Commit message kết thúc bằng:
+Commit messages end with:
 
 ```
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

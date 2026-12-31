@@ -48,19 +48,11 @@ Examples:
 
   - Build and push for multiple archs to docker.io/myrepo
     $0 -r docker.io/myrepo -t v1.8.1 -X build
-
-  - Build with Spark placed "/path/spark"
-    $0 -s /path/spark build
-    
-  - Build with Spark Image myrepo/spark:3.4.2
-    $0 -S /opt/spark -b BASE_IMAGE=myrepo/spark:3.4.2 build
 ```
 
 `${KYUUBI_HOME}/bin/docker-image-tool.sh` use `Kyuubi Version` as default docker tag and always build `${repo}/kyuubi:${tag}` image.
 
-The script can also help build external Spark into a Kyuubi image that acts as a client for submitting tasks by `-s ${SPARK_HOME}`.
-
-Of course, if you have an image that contains the Spark binary package, you don't have to copy Spark locally. Make your Spark Image as BASE_IMAGE by using the `-S ${SPARK_HOME_IN_DOCKER}` and `-b BASE_IMAGE=${SPARK_IMAGE}` arguments.
+The image does not contain Spark or Hadoop: `SPARK_HOME`, `HADOOP_HOME` and the Hadoop native library path are set by the Helm chart.
 
 You can use `${KYUUBI_HOME}/bin/docker-image-tool.sh -h` for more parameters.
 

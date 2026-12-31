@@ -52,6 +52,12 @@ This plugin enables Kyuubi with data and metadata control access ability for Spa
 - Row-level fine-grained authorization, a.k.a. Row-level filtering
 - Data masking
 
+By default the plugin checks queries against Ranger's Hive/Spark service, which has no catalog level.
+This fork can check them against the StarRocks Ranger service instead
+(``catalog -> database -> table -> column``), so Spark and StarRocks share one set of policies,
+including catalog-level permissions. The check runs in the Spark engine for every statement, as the
+session user. See `Using a StarRocks Ranger Service`_.
+
 The Plugin Itself
 -----------------
 
@@ -106,4 +112,5 @@ You can specify config `spark.kyuubi.conf.restricted.list` values to disable cha
    2. A set statement with key equal to `spark.sql.optimizer.excludedRules` and value containing `org.apache.kyuubi.plugin.spark.authz.ranger.*` also does not allow modification.
 
 .. _Apache Ranger: https://ranger.apache.org/
+.. _Using a StarRocks Ranger Service: install.html#using-a-starrocks-ranger-service
 .. _Spark Configurations: ../../../configuration/settings.html#spark-configurations
