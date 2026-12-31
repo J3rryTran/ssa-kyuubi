@@ -55,8 +55,10 @@ The build is multi-stage:
    `hive-storage-api` (and `hive-service-rpc` on 4.1.4) are kept. The entrypoint is patched so it
    does not switch user with `gosu`.
 3. **hadoop**: `/opt/hadoop` (configuration and `lib/native`) is copied from the data-only image
-   built by `build/build-hadoop-image.sh -r <registry>`. Default `<registry>/hadoop:3.3.4`,
-   override with `-H <image>`.
+   built by `build/build-hadoop-image.sh -r <registry> -v <hadoop version> -t <tag>`, which downloads the
+   distribution through `hadoop/pom-hadoop-<version without dots>.xml`. Default
+   `<registry>/hadoop:<hadoop.aws.version>` from the Spark pom (`3.3.4` for 3.5.5, `3.4.2` for
+   4.1.4), override with `-H <image>`.
 4. **final**: `python:3.11.18-slim-bookworm` (digest-pinned), Java 17 from the Java base image,
    the Spark home, Kyuubi jars, Hadoop, and OS packages (`tini`, `krb5-user`, `procps`, ...).
 
@@ -119,8 +121,10 @@ cluster and come from the Helm chart, through `spark.kubernetes.driverEnv.JAVA_T
 Build the Hadoop image first, then the Spark image:
 
 ```bash
-build/build-hadoop-image.sh -r <registry>
+build/build-hadoop-image.sh -r <registry> -v 3.3.4 -t 3.3.4                 # for Spark 3.5.5
 bin/build-spark-image.sh -r <registry> -i <image-name> -t <tag>             # Spark 3.5.5
+
+build/build-hadoop-image.sh -r <registry> -v 3.4.2 -t 3.4.2                 # for Spark 4.1.4
 bin/build-spark-image.sh -V 4.1.4 -r <registry> -i <image-name> -t <tag>    # Spark 4.1.4
 ```
 
@@ -131,7 +135,7 @@ bin/build-spark-image.sh -V 4.1.4 -r <registry> -i <image-name> -t <tag>    # Sp
 | `-V <version>` | `3.5.5` | `3.5.5` or `4.1.4` |
 | `-t <tag>` | `<version>-py311-bookworm-r1` | Tag. Use a new tag rather than replacing a deployed one |
 | `-S <image>` | `apache/spark:<version>` | Image to take `/opt/spark` from |
-| `-H <image>` | `<registry>/hadoop:3.3.4` | Image to take `/opt/hadoop` from |
+| `-H <image>` | `<registry>/hadoop:<hadoop.aws.version>` (3.3.4 / 3.4.2) | Image to take `/opt/hadoop` from |
 | `-n` | off | `--no-cache` |
 
 Extra Maven arguments can be passed with the `MVN_ARGS` environment variable.

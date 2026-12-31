@@ -1,23 +1,18 @@
-ARG BASE_IMAGE=debian:bookworm-slim
+ARG MAVEN_IMAGE=maven:3.9-eclipse-temurin-17
 
-FROM ${BASE_IMAGE} AS hadoop-native
-ARG HADOOP_VERSION=3.3.4
-ARG KEEP_STATIC=false
-
-COPY ${HADOOP_VERSION}/lib/native/ /opt/hadoop/lib/native/
-
-RUN set -e; cd /opt/hadoop/lib/native; \
-    for f in *.so; do \
-        if [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %s "$f")" -lt 256 ]; then \
-            target="$(cat "$f")"; \
-            if [ -f "$target" ]; then ln -sf "$target" "$f"; fi; \
-        fi; \
-    done; \
-    if [ "${KEEP_STATIC}" != "true" ]; then rm -rf examples ./*.a; fi; \
-    chmod a+r ./*; \
-    test -L libhadoop.so; \
-    ls -l
+FROM ${MAVEN_IMAGE} AS download
+ARG POM_FILE
+ARG MVN_ARGS=""
+COPY hadoop-pom/ /build/
+RUN --mount=type=cache,target=/root/.m2 \
+    --mount=type=cache,target=/root/.cache/apache-dist \
+    mvn -B -f /build/${POM_FILE} clean package ${MVN_ARGS} && \
+    mkdir /native && \
+    cp -a /build/target/hadoop/lib/native/libhadoop.so* /native/ && \
+    chmod a+r /native/* && \
+    test -L /native/libhadoop.so && \
+    ls -l /native
 
 FROM scratch
 ARG NATIVE_DIR=/opt/hadoop/lib/native
-COPY --from=hadoop-native /opt/hadoop/lib/native/ ${NATIVE_DIR}/
+COPY --from=download /native/ ${NATIVE_DIR}/

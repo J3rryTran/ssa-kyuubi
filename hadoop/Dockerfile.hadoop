@@ -1,9 +1,19 @@
-ARG BASE_IMAGE=debian:bookworm-slim
+ARG MAVEN_IMAGE=maven:3.9-eclipse-temurin-17
+ARG BASE_IMAGE=alpine:3.25
+
+FROM ${MAVEN_IMAGE} AS download
+ARG POM_FILE
+ARG MVN_ARGS=""
+COPY hadoop-pom/ /build/
+RUN --mount=type=cache,target=/root/.m2 \
+    --mount=type=cache,target=/root/.cache/apache-dist \
+    mvn -B -f /build/${POM_FILE} clean package ${MVN_ARGS} && \
+    cp -a /build/target/hadoop /hadoop
+
 FROM ${BASE_IMAGE} AS hadoop-dist
-ARG HADOOP_VERSION=3.3.4
 ARG KEEP_STATIC=false
 
-COPY ${HADOOP_VERSION}/ /opt/hadoop/
+COPY --from=download /hadoop/ /opt/hadoop/
 
 RUN set -e; cd /opt/hadoop; \
     for f in lib/native/*.so; do \

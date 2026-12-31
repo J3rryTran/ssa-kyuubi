@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>org.apache.kyuubi.custom</groupId>
+    <artifactId>hadoop-home</artifactId>
+    <version>3.3.4</version>
+    <packaging>pom</packaging>
+    <name>Hadoop distribution for the Hadoop image</name>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+
+        <apache.mirrors>https://dlcdn.apache.org https://downloads.apache.org https://archive.apache.org/dist</apache.mirrors>
+        <download.connections>16</download.connections>
+        <download.cache.dir>${user.home}/.cache/apache-dist</download.cache.dir>
+        <fetch.script>${project.basedir}/fetch-apache.sh</fetch.script>
+
+        <hadoop.dir>${project.build.directory}/hadoop</hadoop.dir>
+
+        <hadoop.version>3.3.4</hadoop.version>
+        <hadoop.archive.name>hadoop-3.3.4.tar.gz</hadoop.archive.name>
+        <hadoop.archive.path>hadoop/common/hadoop-${hadoop.version}/${hadoop.archive.name}</hadoop.archive.path>
+        <hadoop.archive.sha512>ca5e12625679ca95b8fd7bb7babc2a8dcb2605979b901df9ad137178718821097b67555115fafc6dbf6bb32b61864ccb6786dbc555e589694a22bf69147780b4</hadoop.archive.sha512>
+
+        <maven.plugin.antrun.version>3.1.0</maven.plugin.antrun.version>
+    </properties>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>${maven.plugin.antrun.version}</version>
+                <executions>
+                    <execution>
+                        <id>download-hadoop</id>
+                        <phase>generate-resources</phase>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                        <configuration>
+                            <target>
+                                <exec executable="bash" failonerror="true">
+                                    <arg value="${fetch.script}"/>
+                                    <arg value="${hadoop.archive.path}"/>
+                                    <arg value="${hadoop.archive.sha512}"/>
+                                    <arg value="${download.cache.dir}/${hadoop.archive.name}"/>
+                                    <arg value="${download.connections}"/>
+                                    <arg value="${apache.mirrors}"/>
+                                </exec>
+                                <delete dir="${hadoop.dir}"/>
+                                <mkdir dir="${hadoop.dir}"/>
+                                <exec executable="tar" failonerror="true">
+                                    <arg value="-xzf"/>
+                                    <arg value="${download.cache.dir}/${hadoop.archive.name}"/>
+                                    <arg value="--strip-components=1"/>
+                                    <arg value="-C"/>
+                                    <arg value="${hadoop.dir}"/>
+                                </exec>
+                                <delete includeemptydirs="true">
+                                    <fileset dir="${hadoop.dir}">
+                                        <include name="README.txt"/>
+                                        <include name="share/hadoop/**/sources/**"/>
+                                        <include name="share/hadoop/**/test/**"/>
+                                        <include name="share/hadoop/**/*-tests.jar"/>
+                                        <include name="share/hadoop/**/*minicluster-*.jar"/>
+                                        <include name="share/hadoop/**/webapps/**/*.gz"/>
+                                        <include name="share/hadoop/tools/lib/aws-java-sdk-bundle-*.jar"/>
+                                        <include name="share/hadoop/tools/lib/aliyun-java-sdk-core-*.jar"/>
+                                        <include name="share/hadoop/tools/lib/aliyun-java-sdk-kms-*.jar"/>
+                                        <include name="share/hadoop/tools/lib/azure-*.jar"/>
+                                        <include name="share/hadoop/tools/lib/hadoop-azure*.jar"/>
+                                        <include name="share/hadoop/tools/lib/hadoop-openstack-*.jar"/>
+                                        <include name="share/hadoop/tools/dynamometer/**"/>
+                                        <include name="share/hadoop/tools/resourceestimator/**"/>
+                                        <include name="share/hadoop/tools/sls/**"/>
+                                        <include name="share/hadoop/yarn/timelineservice/**"/>
+                                        <include name="share/hadoop/yarn/yarn-service-examples/**"/>
+                                        <include name="share/hadoop/yarn/*catalog-webapp-*.war"/>
+                                    </fileset>
+                                </delete>
+                            </target>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>

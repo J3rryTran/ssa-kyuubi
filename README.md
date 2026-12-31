@@ -55,11 +55,18 @@ image; the Helm chart sets them.
 
 The Spark image is built by `bin/build-spark-image.sh`. It takes `/opt/spark` from the official
 `apache/spark:<version>` image, not from the local `spark/spark-3.5.5-bin-hadoop3` folder, so the old
-`-s <spark-home>` and `-d <hadoop-native>` options no longer exist. Build the Hadoop image first:
+`-s <spark-home>` and `-d <hadoop-native>` options no longer exist. Build the Hadoop image first,
+with the Hadoop version that matches the Spark version (see the table below):
 
 ``` bash
-build/build-hadoop-image.sh -r docker.io/<name_user>
+build/build-hadoop-image.sh -r docker.io/<name_user> -v <hadoop_version> -t <tag>
 ```
+
+The Hadoop distribution is downloaded from the Apache mirrors (sha512-checked) by
+`hadoop/pom-hadoop-<version without dots>.xml` (`hadoop-3.3.4.tar.gz`, `hadoop-3.4.2-lean.tar.gz`) and
+trimmed: no source/test jars, minicluster, AWS/Azure/OpenStack SDKs, timelineservice or sls.
+Mirrors are tried in order (`apache.mirrors`); override with
+`MVN_ARGS="-Dapache.mirrors=<url> ..."`.
 
 Python packages for the image go in `docker/python-for-notebook/python-requirements.txt`.
 
@@ -82,7 +89,8 @@ Options:
 - `-V <version>`: Spark version, `3.5.5` (default) or `4.1.4`.
 - `-t <tag>`: image tag, default `<version>-py311-bookworm-r1`.
 - `-S <image>`: image to copy `/opt/spark` from, default `apache/spark:<version>`.
-- `-H <image>`: image to copy `/opt/hadoop` from, default `<registry>/hadoop:3.3.4`.
+- `-H <image>`: image to copy `/opt/hadoop` from, default `<registry>/hadoop:<hadoop.aws.version>`
+  read from the Spark pom (`3.3.4` for 3.5.5, `3.4.2` for 4.1.4).
 - `-n`: build with `--no-cache`.
 
 Removed from the official Spark image: `R`, `data`, `examples`, `tests`, `bin/*.cmd`, `bin/sparkR`,
@@ -96,6 +104,7 @@ do not work in this image.
 | Pom | `spark/pom-spark-355.xml` | `spark/pom-spark-414.xml` |
 | Dockerfile | `docker/python-for-notebook/Dockerfile.spark-355` | `docker/python-for-notebook/Dockerfile.spark-414` |
 | Scala | 2.12 | 2.13 |
+| Hadoop image | `<registry>/hadoop:3.3.4` | `<registry>/hadoop:3.4.2` |
 | Hive jars | 3.1.3 | 4.1.0 |
 | Gluten | 1.8.0 | 1.8.0 |
 | Iceberg | 1.10.0 | 1.12.0 |

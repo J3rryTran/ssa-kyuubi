@@ -47,6 +47,12 @@ fetch_part() {
 # Returns non-zero when this mirror cannot be used, so the caller tries the next one
 download() {
     local url=$1 pids=() failed=0 n i done_bytes
+    local code
+    code=$(curl -sIL -o /dev/null -w '%{http_code}' --connect-timeout 15 --retry 2 "$url") || true
+    if [[ "$code" != 200 ]]; then
+        echo "[fetch] $url returned HTTP ${code:-none}" >&2
+        return 1
+    fi
     SIZE=$(curl -sSIL --connect-timeout 15 --retry 2 "$url" \
         | tr -d '\r' | awk 'tolower($1)=="content-length:" {n=$2} END {print n}') || true
     if [[ -z "$SIZE" || "$SIZE" -le 0 ]]; then

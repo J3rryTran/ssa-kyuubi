@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Build the Hadoop images from the local distribution in hadoop/<version>/:
+# Build the Hadoop images. The distribution is downloaded from archive.apache.org by
+# hadoop/pom-hadoop-<version without dots>.xml (sha512-checked) inside the build:
 #   default   -> Dockerfile.hadoop         whole /opt/hadoop, data-only (FROM scratch, no OS)
 #   --native  -> Dockerfile.hadoop-native  only /opt/hadoop/lib/native (FROM scratch)
-# The build context is the hadoop/ folder, so nothing is downloaded from Apache.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Dockerfiles and the Hadoop distribution (hadoop/<version>/) live in the hadoop/ folder
-HADOOP_DIR="$(cd "$SCRIPT_DIR/../hadoop" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+HADOOP_DIR="$PROJECT_ROOT/hadoop"
 
 REGISTRY="docker.io/j3rrytran"
 IMAGE_NAME=""
-HADOOP_VERSION="3.3.4"
+HADOOP_VERSION=""
 TAG=""
 NATIVE=false
 NATIVE_DIR="/opt/hadoop/lib/native"
@@ -25,10 +25,9 @@ Usage: $0 [options]
 Options:
   -r <registry>      Docker registry (default: docker.io/j3rrytran)
   -i <name>          Image name (default: hadoop, with --native: hadoop-native)
-  -t <tag>           Image tag (default: the Hadoop version)
-  -v <version>       Hadoop version = folder hadoop/<version>/ (default: ${HADOOP_VERSION})
-  --native [<path>]  Build the lib/native-only image instead of the whole distribution
-                     (hadoop/<version>/ then only needs lib/native);
+  -t <tag>           Image tag (required)
+  -v <version>       Hadoop version, needs hadoop/pom-hadoop-<version without dots>.xml (required)
+  --native [<path>]  Build the lib/native-only image instead of the whole distribution;
                      <path> = absolute dir inside the image for the libs
                      (default: /opt/hadoop/lib/native)
   -n                 Build with --no-cache
@@ -61,24 +60,15 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ "$NATIVE" == true ]]; then
-    # --native copies only lib/native, so the rest of the distribution is not needed
-    if [[ ! -d "$HADOOP_DIR/$HADOOP_VERSION/lib/native" ]]; then
-        echo "Hadoop native libs not found: $HADOOP_DIR/$HADOOP_VERSION/lib/native" >&2
-        exit 1
-    fi
-    LFS_CHECK_FILE="$(find "$HADOOP_DIR/$HADOOP_VERSION/lib/native" -maxdepth 1 -type f \
-        -name 'libhadoop.so*' | head -n 1)"
-else
-    if [[ ! -f "$HADOOP_DIR/$HADOOP_VERSION/bin/hadoop" ]]; then
-        echo "Hadoop distribution not found: $HADOOP_DIR/$HADOOP_VERSION (expected bin/hadoop)" >&2
-        exit 1
-    fi
-    LFS_CHECK_FILE="$HADOOP_DIR/$HADOOP_VERSION/share/hadoop/common/hadoop-common-$HADOOP_VERSION.jar"
+if [[ -z "$HADOOP_VERSION" ]]; then
+    echo "Missing Hadoop version: pass -v <version>" >&2
+    usage
+    exit 1
 fi
-# Files tracked by Git LFS must be real files, not pointers (run: git lfs pull)
-if [[ -n "$LFS_CHECK_FILE" ]] && head -c 100 "$LFS_CHECK_FILE" 2>/dev/null | grep -q "git-lfs"; then
-    echo "Hadoop files are Git LFS pointers; run 'git lfs pull' first" >&2
+
+POM_FILE="pom-hadoop-${HADOOP_VERSION//./}.xml"
+if [[ ! -f "$HADOOP_DIR/$POM_FILE" ]]; then
+    echo "No pom for Hadoop $HADOOP_VERSION: hadoop/$POM_FILE not found" >&2
     exit 1
 fi
 
@@ -99,10 +89,23 @@ else
     DOCKERFILE="Dockerfile.hadoop"
     IMAGE_NAME="${IMAGE_NAME:-hadoop}"
 fi
-TAG="${TAG:-$HADOOP_VERSION}"
+if [[ -z "$TAG" ]]; then
+    echo "Missing image tag: pass -t <tag>" >&2
+    usage
+    exit 1
+fi
 IMAGE="${REGISTRY}/${IMAGE_NAME}:${TAG}"
 
-echo "Building ${IMAGE} from hadoop/${DOCKERFILE} (local hadoop/${HADOOP_VERSION})"
+BUILD_CONTEXT="$(mktemp -d)"
+cleanup() {
+    rm -rf -- "$BUILD_CONTEXT"
+}
+trap cleanup EXIT
+mkdir -p "$BUILD_CONTEXT/hadoop-pom"
+cp "$HADOOP_DIR/$DOCKERFILE" "$BUILD_CONTEXT/"
+cp "$HADOOP_DIR/$POM_FILE" "$PROJECT_ROOT/spark/fetch-apache.sh" "$BUILD_CONTEXT/hadoop-pom/"
+
+echo "Building ${IMAGE} from hadoop/${DOCKERFILE} + hadoop/${POM_FILE}"
 if [[ "$NATIVE" == true ]]; then echo "  native libs at: ${NATIVE_DIR}"; fi
 
 build_args=(build)
@@ -112,10 +115,11 @@ if [[ -n "${DOCKER_BUILD_ARGS:-}" ]]; then build_args+=(${DOCKER_BUILD_ARGS}); f
 if [[ "$NATIVE" == true ]]; then build_args+=(--build-arg "NATIVE_DIR=${NATIVE_DIR}"); fi
 
 docker "${build_args[@]}" \
-    --build-arg "HADOOP_VERSION=${HADOOP_VERSION}" \
-    -f "$HADOOP_DIR/$DOCKERFILE" \
+    --build-arg "POM_FILE=${POM_FILE}" \
+    --build-arg "MVN_ARGS=${MVN_ARGS:-}" \
+    -f "$BUILD_CONTEXT/$DOCKERFILE" \
     -t "$IMAGE" \
-    "$HADOOP_DIR"
+    "$BUILD_CONTEXT"
 
 echo ""
 echo "Build complete: ${IMAGE}"

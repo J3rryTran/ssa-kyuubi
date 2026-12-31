@@ -77,9 +77,6 @@ trap cleanup EXIT
 # Copy Dockerfile and requirements to build context
 cp "$CONTEXT_DIR/$DOCKERFILE" "$BUILD_CONTEXT/"
 cp "$CONTEXT_DIR/python-requirements.txt" "$BUILD_CONTEXT/"
-if [[ "$SPARK_VERSION" == "3.5.5" ]]; then
-    cp "$CONTEXT_DIR/build-libhdfs3.sh" "$BUILD_CONTEXT/"
-fi
 mkdir -p "$BUILD_CONTEXT/kyuubi-jars" "$BUILD_CONTEXT/spark-pom"
 cp "$PROJECT_ROOT/spark/$POM_FILE" "$PROJECT_ROOT/spark/fetch-apache.sh" "$BUILD_CONTEXT/spark-pom/"
 
