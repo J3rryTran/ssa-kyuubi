@@ -1,4 +1,5 @@
 ARG MAVEN_IMAGE=maven:3.9-eclipse-temurin-17
+ARG HDFS3_BUILD_IMAGE=debian:bookworm-slim
 
 FROM ${MAVEN_IMAGE} AS download
 ARG POM_FILE
@@ -13,6 +14,17 @@ RUN --mount=type=cache,target=/root/.m2 \
     test -L /native/libhadoop.so && \
     ls -l /native
 
+FROM ${HDFS3_BUILD_IMAGE} AS hdfs3-build
+RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' \
+      /etc/apt/sources.list.d/debian.sources && \
+    apt-get update -o Acquire::Retries=3 && \
+    apt-get install -y --no-install-recommends \
+      ca-certificates curl build-essential cmake libprotobuf-dev protobuf-compiler \
+      libxml2-dev libkrb5-dev uuid-dev libgsasl-dev
+COPY build-libhdfs3.sh /usr/local/bin/build-libhdfs3.sh
+RUN bash /usr/local/bin/build-libhdfs3.sh
+
 FROM scratch
 ARG NATIVE_DIR=/opt/hadoop/lib/native
 COPY --from=download /native/ ${NATIVE_DIR}/
+COPY --from=hdfs3-build /opt/hdfs3/lib/ ${NATIVE_DIR}/

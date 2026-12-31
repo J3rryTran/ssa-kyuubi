@@ -1,5 +1,6 @@
 ARG MAVEN_IMAGE=maven:3.9-eclipse-temurin-17
 ARG BASE_IMAGE=alpine:3.25
+ARG HDFS3_BUILD_IMAGE=debian:bookworm-slim
 
 FROM ${MAVEN_IMAGE} AS download
 ARG POM_FILE
@@ -9,6 +10,16 @@ RUN --mount=type=cache,target=/root/.m2 \
     --mount=type=cache,target=/root/.cache/apache-dist \
     mvn -B -f /build/${POM_FILE} clean package ${MVN_ARGS} && \
     cp -a /build/target/hadoop /hadoop
+
+FROM ${HDFS3_BUILD_IMAGE} AS hdfs3-build
+RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' \
+      /etc/apt/sources.list.d/debian.sources && \
+    apt-get update -o Acquire::Retries=3 && \
+    apt-get install -y --no-install-recommends \
+      ca-certificates curl build-essential cmake libprotobuf-dev protobuf-compiler \
+      libxml2-dev libkrb5-dev uuid-dev libgsasl-dev
+COPY build-libhdfs3.sh /usr/local/bin/build-libhdfs3.sh
+RUN bash /usr/local/bin/build-libhdfs3.sh
 
 FROM ${BASE_IMAGE} AS hadoop-dist
 ARG KEEP_STATIC=false
@@ -32,3 +43,6 @@ RUN set -e; cd /opt/hadoop; \
 
 FROM scratch
 COPY --from=hadoop-dist /opt/hadoop/ /opt/hadoop/
+COPY --from=hdfs3-build /opt/hdfs3/lib/ /opt/hadoop/lib/native/
+COPY --from=hdfs3-build /opt/hdfs3/licenses/ /opt/hadoop/share/doc/libhdfs3/
+COPY --from=hdfs3-build /opt/hdfs3/SOURCE_REVISION /opt/hadoop/share/doc/libhdfs3/SOURCE_REVISION

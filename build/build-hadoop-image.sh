@@ -102,7 +102,7 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -p "$BUILD_CONTEXT/hadoop-pom"
-cp "$HADOOP_DIR/$DOCKERFILE" "$BUILD_CONTEXT/"
+cp "$HADOOP_DIR/$DOCKERFILE" "$HADOOP_DIR/build-libhdfs3.sh" "$BUILD_CONTEXT/"
 cp "$HADOOP_DIR/$POM_FILE" "$PROJECT_ROOT/spark/fetch-apache.sh" "$BUILD_CONTEXT/hadoop-pom/"
 
 echo "Building ${IMAGE} from hadoop/${DOCKERFILE} + hadoop/${POM_FILE}"

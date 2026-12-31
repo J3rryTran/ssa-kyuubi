@@ -65,6 +65,7 @@ build/build-hadoop-image.sh -r docker.io/<name_user> -v <hadoop_version> -t <tag
 The Hadoop distribution is downloaded from the Apache mirrors (sha512-checked) by
 `hadoop/pom-hadoop-<version without dots>.xml` (`hadoop-3.3.4.tar.gz`, `hadoop-3.4.2-lean.tar.gz`) and
 trimmed: no source/test jars, minicluster, AWS/Azure/OpenStack SDKs, timelineservice or sls.
+Both Hadoop images also get `libhdfs3.so` in `lib/native`, built by `hadoop/build-libhdfs3.sh`.
 Mirrors are tried in order (`apache.mirrors`); override with
 `MVN_ARGS="-Dapache.mirrors=<url> ..."`.
 

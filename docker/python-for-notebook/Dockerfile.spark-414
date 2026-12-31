@@ -37,7 +37,8 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' \
     apt-get update -o Acquire::Retries=3 && \
     apt-get install -y --no-install-recommends \
         curl bash tini libc6 libpam-modules libnss3 \
-        procps net-tools ca-certificates unzip krb5-user && \
+        procps net-tools ca-certificates unzip krb5-user \
+        libprotobuf32 libxml2 libgsasl18 libuuid1 libsnappy1v5 && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 

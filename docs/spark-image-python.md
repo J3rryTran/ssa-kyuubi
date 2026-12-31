@@ -58,9 +58,12 @@ The build is multi-stage:
    built by `build/build-hadoop-image.sh -r <registry> -v <hadoop version> -t <tag>`, which downloads the
    distribution through `hadoop/pom-hadoop-<version without dots>.xml`. Default
    `<registry>/hadoop:<hadoop.aws.version>` from the Spark pom (`3.3.4` for 3.5.5, `3.4.2` for
-   4.1.4), override with `-H <image>`.
+   4.1.4), override with `-H <image>`. The Hadoop image also carries `libhdfs3.so` in
+   `lib/native`, built from a pinned Apache HAWQ revision by `hadoop/build-libhdfs3.sh` on Debian
+   bookworm (the same OS as the final image), for native HDFS reads in Gluten/Velox.
 4. **final**: `python:3.11.18-slim-bookworm` (digest-pinned), Java 17 from the Java base image,
-   the Spark home, Kyuubi jars, Hadoop, and OS packages (`tini`, `krb5-user`, `procps`, ...).
+   the Spark home, Kyuubi jars, Hadoop, and OS packages (`tini`, `krb5-user`, `procps`, ...,
+   plus the libhdfs3 runtime: `libprotobuf32`, `libxml2`, `libgsasl18`, `libuuid1`, `libsnappy1v5`).
 
 Gluten is always in `$SPARK_HOME/jars`, but it is **not enabled** by the image. Enabling it
 (`spark.plugins`, off-heap memory, ...) is decided per engine at runtime.

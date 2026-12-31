@@ -26,8 +26,9 @@ Options:
   -t <tag>           Image tag (default: <version>-py311-bookworm-r1)
   -S <image>         Spark image to copy /opt/spark from (default: apache/spark:<version>);
                      the extra jars + Gluten from spark/pom-spark-<355|414>.xml are added to its jars/
-  -H <image>         Hadoop image to copy /opt/hadoop from (default: <registry>/hadoop:3.3.4,
-                     built by build/build-hadoop-image.sh -r <registry>)
+  -H <image>         Hadoop image to copy /opt/hadoop from (default: <registry>/hadoop:<hadoop version>,
+                     where <hadoop version> is hadoop.aws.version in the Spark pom: 3.3.4 for 3.5.5,
+                     3.4.2 for 4.1.4; build it with build/build-hadoop-image.sh -v <hadoop version>)
   -n                 Build with --no-cache
   --help             Show this help
 
@@ -64,7 +65,13 @@ TAG="${TAG:-${SPARK_VERSION}-py311-bookworm-r1}"
 SPARK_IMAGE="${SPARK_IMAGE:-apache/spark:${SPARK_VERSION}}"
 
 IMAGE="${REGISTRY}/${IMAGE_NAME}:${TAG}"
-HADOOP_IMAGE="${HADOOP_IMAGE:-${REGISTRY}/hadoop:3.3.4}"
+HADOOP_VERSION="$(sed -n 's:.*<hadoop.aws.version>\(.*\)</hadoop.aws.version>.*:\1:p' \
+    "$PROJECT_ROOT/spark/$POM_FILE")"
+if [[ -z "$HADOOP_VERSION" && -z "$HADOOP_IMAGE" ]]; then
+    echo "hadoop.aws.version not found in spark/$POM_FILE; pass -H <image>" >&2
+    exit 1
+fi
+HADOOP_IMAGE="${HADOOP_IMAGE:-${REGISTRY}/hadoop:${HADOOP_VERSION}}"
 
 # Create temporary build context
 BUILD_CONTEXT="$(mktemp -d)"
